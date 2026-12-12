@@ -58,7 +58,7 @@ spec:
             matchExpressions:
               - key: app.kubernetes.io/component
                 operator: In
-                values: [admin-bootstrap, provisioning, reconcile, certificate-reload]
+                values: [admin-bootstrap, provisioning, reconcile, webui, certificate-reload]
         {{- with .Values.adminAccount.gateway.from }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

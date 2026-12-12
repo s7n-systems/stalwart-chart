@@ -101,7 +101,6 @@ encryption:
 enterprise:
   apiKey:
     existingSecret: "stalwart-enterprise"
-  logo: "https://example.org/logo.svg"
 oidc:
   enabled: true
   activate: false
@@ -168,4 +167,6 @@ systemAccounts:
       secret:
         name: "mailer-smtp"
         keys: ["password"]
+webui:
+  pinned: true
 ...

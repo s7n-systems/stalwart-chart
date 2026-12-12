@@ -173,9 +173,9 @@ true
 - name: ADMIN_CONFIG_READONLY
   value: "true"
 {{- end }}
-{{- if not .Values.webmail.telemetry.enabled }}
+{{- if kindIs "bool" .Values.webmail.telemetry.enabled }}
 - name: BULWARK_TELEMETRY
-  value: "off"
+  value: {{ ternary "on" "off" .Values.webmail.telemetry.enabled | quote }}
 {{- end }}
 {{- if (or .Values.webmail.sharedStore.existingSecret .Values.webmail.sharedStore.url) }}
 - name: REDIS_URL

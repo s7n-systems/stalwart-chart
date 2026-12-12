@@ -1,5 +1,61 @@
 # Upgrading
 
+## Chart 0.8.0: Stalwart 1.2.4, Bulwark 1.22.2, WebUI 2.2.0
+
+Stalwart 1.2 needs three steps after the upgrade:
+
+1. **Default role permissions:** on servers first installed before 1.2.0, the default roles lack the permissions for mail rules, blocked and safe senders and calendar settings (`sysMailRule*`, `sysBlockedSender*`, `sysSafeSender*`, `sysCalendarSettings*`) and, for administrators, Exchange (`sysExchangeGet`, `sysExchangeUpdate`); servers first installed before 1.2.4 also lack branding and messaging gateways for administrators (`sysBrandingGet`, `sysBrandingUpdate`, `sysMessagingGateway*`). Without them, users cannot manage these and the WebUI hides them. Upgrade with `extraEnv: {STALWART_UPDATE_ROLE_PERMISSIONS: "true"}`, wait until every pod has restarted, then upgrade again without the variable: while it is set, every start adds back permissions that an administrator removed from a default role on purpose. Pods restart one at a time, so the first pod updates the roles and the others find nothing to add. Accounts in roles of your own need the permissions added by hand.
+2. **WebUI 2.2.0:** Stalwart keeps the WebUI it downloaded from GitHub for up to 90 days, which lacks the editors for mail rules, blocked and safe senders, working hours and branding. Create the action Update applications under Management > Actions in the WebUI, or run `stalwart-cli create Action/UpdateApps`. With the new `webui.pinned: true` (see the README's [WebUI](../README.md#webui)) and provisioning credentials, the chart installs 2.2.0 on every pod by itself instead.
+3. **Spam filter rules (1.2.2):** update the rules once, so the new QR code checks are scored: `stalwart-cli create Task/SpamFilterMaintenance --field maintenanceType=updateRules`.
+
+Stalwart 1.2.1 to 1.2.4 ([1.2.1](https://github.com/stalwartlabs/stalwart/releases/tag/v1.2.1), [1.2.2](https://github.com/stalwartlabs/stalwart/releases/tag/v1.2.2), [1.2.3](https://github.com/stalwartlabs/stalwart/releases/tag/v1.2.3), [1.2.4](https://github.com/stalwartlabs/stalwart/releases/tag/v1.2.4)):
+
+- **Branding (1.2.4):** server, tenant and domain brands (logos, colours, font, footer, links, translations) for the WebUI, the login and consent pages and invitation emails, under Settings > Branding with WebUI 2.2.0. The `logo` of the Enterprise settings, tenants and domains moves into their brands on first start. The chart's `enterprise.logo` is gone (see the chart changes below).
+- **Renamed or removed settings:** SMTP relay routes with `authUsername` and `authSecret` need their credentials entered again in the new `auth` setting (1.2.2); `archiveDeletedItemsFor` is now `archiveDeletedEmailsFor` (1.2.3); the calendar `emailTemplate`, alarm `template` and `httpRsvpTemplate` overrides are removed and `emailAlert` is now `channel` (1.2.4). The chart sets none of these; update them if you set them in `provisioning.extraPlan` or elsewhere.
+- **New:** online backups of RocksDB and SQLite, a mirrored blob store, `SIGHUP` reloads certificates and settings (1.2.2); archived calendar events, contacts, files and Sieve scripts that can be restored (1.2.3); alert channels and messaging gateways (1.2.4).
+- **Security fixes** in IMAP, JMAP, WebDAV, Exchange and report parsing, among them: app passwords and API keys can no longer change the account password, mailbox names can no longer inject IMAP responses, open sessions end when their grant is revoked, and crafted DMARC, TLS and ARF reports or PDF attachments can no longer exhaust memory.
+
+Also new in Stalwart 1.2.0 ([release notes](https://github.com/stalwartlabs/stalwart/releases/tag/v1.2.0)):
+
+- **Exchange protocols** (off by default): MAPI over HTTP for Outlook, EWS for Apple Mail, Calendar and Contacts, ActiveSync for phones, and Autodiscover. Turn them on with the new `exchange.enabled: true`; see the README's [Exchange clients](../README.md#exchange-clients) for the `autodiscover` host and proxy timeouts. With `adminAccount`, do step 1 first: the default administrator role of an older server lacks `sysExchangeUpdate`, and the provisioning Job fails without it.
+- **Mail rules, junk e-mail lists, working hours, resource accounts and read receipts.** Mail rules and the vacation response are compiled into one read-only Sieve script named `managed`.
+- **FoundationDB:** the standard image now connects to FoundationDB itself, and the `stalwartlabs/stalwart-foundationdb` image is no longer published. If you set `image.repository` to it for a FoundationDB `config`, return to the default image.
+- **Security fixes:** role managers can no longer grant themselves permissions through parent roles; open IMAP, POP3, ManageSieve, WebSocket and EventSource sessions end when an account's permissions or password change; limits per IMAP command; auto-ban and rate limits per IPv6 /64.
+- **Several replicas:** access tokens are accepted on every pod at once, and pods that miss a cluster event reload their settings instead of keeping stale ones until a restart.
+
+Bulwark 1.21.3 ([release notes](https://github.com/bulwarkmail/webmail/releases/tag/1.21.3)):
+
+- **Sender check:** the sender warnings, sender logos and invitation trust use only the `Authentication-Results` header that the receiving Stalwart wrote. If a filtering gateway in front of Stalwart writes the results you rely on, list its hostname in `webmail.extraEnv.TRUSTED_AUTHSERV_IDS` (comma-separated) or under Admin > Server > Sender check; otherwise its results give no verdict.
+- **Request bodies in memory** are capped at 128 MB by default (`REQUEST_BODY_BUDGET_MB`, 0 for no cap); past it, uploads are answered 503 until others finish. With a memory limit in `webmail.resources`, keep it well above the cap, or lower the cap through `webmail.extraEnv`.
+- **New optional setting:** `LOGIN_FORGOT_PASSWORD_URL` adds a "Forgot your password?" link to the login page.
+- The image runs on Node 26, with the same user (UID 1001) and paths, so the chart's security context and volumes are unchanged.
+
+Bulwark 1.22.0 ([release notes](https://github.com/bulwarkmail/webmail/releases/tag/1.22.0)):
+
+- **Stalwart 1.2:** app passwords can be created again when the sign-in token holds less than the account, and filters work next to the auto-reply, which Stalwart 1.2 keeps in its `managed` script. An auto-reply set before the update moves over the next time it is saved.
+- **Security:** Next.js 16.4.6, which fixes seven moderate advisories.
+- **Team mailboxes** (off until an admin turns them on under Admin > Team mailboxes): notes, mentions and assignments in group mailboxes, kept in a "Team notes" folder of the group mailbox.
+- **Remote pictures through this server** (Admin > Features and settings, off by default): the webmail pods fetch remote pictures of mail themselves, so they need egress to the internet if you turn it on.
+- **Internal JMAP URL** (Admin > Server > JMAP servers): Bulwark's server can reach Stalwart at another URL than browsers. If you set `webmail.jmapServerUrl` to the public URL, enter the management Service there (`http://<release>-management:<management.servicePort>`) to keep the server's own requests inside the cluster. With `jmapServerUrl` empty, both already use that Service.
+- **New optional settings** for `webmail.extraEnv`: `LOGIN_RATE_LIMIT_ALLOWLIST` exempts addresses and networks from the cap on failed sign-ins (only behind a proxy that sets `X-Forwarded-For`, as for `webmail.trustedProxyDepth`), and `NOTIFICATION_BADGE_URL` sets the Android status bar mark for push notifications.
+
+Bulwark 1.22.1 and 1.22.2 ([1.22.1](https://github.com/bulwarkmail/webmail/releases/tag/1.22.1), [1.22.2](https://github.com/bulwarkmail/webmail/releases/tag/1.22.2)):
+
+- **Security:** with `OAUTH_ONLY`, every password sign-in is refused, also app passwords sent for settings sync; revoking an app password ends its settings access within 15 minutes; links in mail are checked in Safari as in other browsers.
+- **New optional settings** for `webmail.extraEnv`: `PLUGIN_FRAME_SUBDOMAIN` serves privileged plugins from `<label>.<webmail host>` (add the name to DNS and the certificate first), and `ICAL_ALLOWED_LOCAL_ORIGINS` lets iCal subscriptions reach the listed local addresses.
+- **Branding:** button colours per domain under Admin > Branding. The chart's `webmail.branding` is unchanged.
+
+Chart changes:
+
+- **Blob encryption key:** Stalwart 1.2.3 resolves plan references in `blobEncryptionKey`, so the provisioning Job now points Email and FileStorage at the chart's key itself, and the reconcile Job no longer does. Nothing changes for a running server: the reference names the same key. With `encryption.blobKey.existingSecret` set, `email: false` or `fileStorage: false` now clears that setting even when it names a key of your own.
+- **`webmail.telemetry.enabled`** now defaults to `null`: Bulwark has made telemetry opt-in, off on a new install until an administrator switches it on in its admin page, so the old default `true` switched nothing on. `true` now locks telemetry on (`BULWARK_TELEMETRY=on`); `false` still locks it off. If you set `true` explicitly, remove it unless you want telemetry sent.
+- **Removed `enterprise.logo`:** Stalwart 1.2.4 has no Enterprise logo any more. A logo the chart set before stays in place: Stalwart moves it into the server brand on first start, where you change it under Settings > Branding. Remove the value; the chart's schema rejects it.
+- **WebUI from an image (opt-in):** new `webui` values. `webui.pinned` is `false` by default, which keeps Stalwart's own behaviour of downloading the WebUI from GitHub. With `pinned: true` and provisioning credentials, an init container copies the bundle from `webui.image` into each pod, and a new WebUI Job (after install, upgrade and `helm rollback`) points Stalwart at it once every pod has it, then checks what each pod serves. With credentials and `pinned: false`, the WebUI Job only undoes a pin of an earlier release and otherwise changes nothing.
+- **Rollout strategy:** while the WebUI is pinned, the chart refuses `updateStrategy.type: OnDelete` and `rollingUpdate.partition` above 0, also when nothing else is provisioned: the WebUI Job only switches after a complete rollout. Use `RollingUpdate`, or leave `webui.pinned` at `false`.
+- **Rolling back to 0.7.x:** chart 0.7.x has no WebUI Job, so a rollback to it leaves Stalwart's URL on the bundle file that its pods no longer get. Upgrade with `webui.pinned: false` first, then roll back.
+- New `exchange` values: `enabled`, `maxHeartbeatSeconds` and `maxDevices`, applied by the provisioning Job. All are null by default, which leaves Stalwart's stored settings alone; `enabled: false` turns the protocols off.
+- New `gatewayAPI.httpRoute.timeouts` for the HTTPRoute rule (`request`, `backendRequest`), for example for ActiveSync's long requests. Empty by default, which leaves the Gateway's defaults.
+
 ## Chart 0.7.1: stalwart-cli 2.0.0
 
 No steps are needed. The provisioning Job and the certificate reload CronJob run `stalwart-cli` 2.0.0, which leaves Stalwart in the same state as 1.0.14 for the chart's settings. Only the log wording changed, e.g. `Done: 11 updated, 6 created` instead of `Done: 0 destroyed, 11 updated, 6 created (0 failed)`. If `provisioning.extraPlan` has failing entries, their errors now span indented lines. See the [release notes](https://github.com/stalwartlabs/cli/releases/tag/v2.0.0).
@@ -21,7 +77,7 @@ To switch a running release from `recoveryAdmin` (and `provisioning.existingSecr
 
 No steps are needed for the chart. Stalwart 1.1.1:
 
-- **Masked email addresses** no longer need an Enterprise license. Bulwark 1.21.2 detects them and lists them under Settings > Security, where users create, describe, disable and delete them. Mail to an active masked address is delivered to its account.
+- **Masked email addresses** no longer need an Enterprise license. Bulwark 1.21.2 detects them and lists them under Settings > Password & sign-in, where users create, describe, disable and delete them. Mail to an active masked address is delivered to its account.
 - **Security fixes:** IMAP request memory limits, a sandboxing `Content-Security-Policy` for WebDAV file downloads, and queued messages visible only to the sender's tenant. See the [release notes](https://github.com/stalwartlabs/stalwart/releases/tag/v1.1.1).
 
 ## Chart 0.6.1: autoscaling checks, existingClaim
@@ -94,7 +150,7 @@ No steps are needed: the new values are off or empty by default.
 Stalwart 1.0.3 and 1.1.0:
 
 - **Default role permissions:** on servers first installed before 1.1.0, the default roles lack the permissions added since 1.0.0, including those for symmetric keys (1.0.3) and passkeys (1.1.0). Install or upgrade once with `extraEnv: {STALWART_UPDATE_ROLE_PERMISSIONS: "true"}`, wait for the pods to restart, then remove the variable. This replaces the manual `x:Role/set` call in the 0.3.0 notes.
-- **OAuth scopes:** apps other than the Stalwart WebUI that sign in through OAuth need the new scopes `urn:stalwart:oauth:scope:security`, `urn:stalwart:oauth:scope:settings` or `urn:stalwart:oauth:scope:full` to manage passwords, app passwords, API keys and account settings. `OAuthClient.firstParty` no longer exists. For Bulwark with `webmail.oauth`, set `webmail.oauth.extraScopes` and allow the scopes on its client, as described in the README's webmail section; without them, mail works after an OAuth sign-in, but Settings → Security and the admin console fail. Bulwark 1.21 requests the configured scopes correctly, also from providers such as Pocket ID ([bulwarkmail/webmail#1527](https://github.com/bulwarkmail/webmail/issues/1527)).
+- **OAuth scopes:** apps other than the Stalwart WebUI that sign in through OAuth need the new scopes `urn:stalwart:oauth:scope:security`, `urn:stalwart:oauth:scope:settings` or `urn:stalwart:oauth:scope:full` to manage passwords, app passwords, API keys and account settings. `OAuthClient.firstParty` no longer exists. For Bulwark with `webmail.oauth`, set `webmail.oauth.extraScopes` and allow the scopes on its client, as described in the README's webmail section; without them, mail works after an OAuth sign-in, but Settings > Password & sign-in and the admin console fail. Bulwark 1.21 requests the configured scopes correctly, also from providers such as Pocket ID ([bulwarkmail/webmail#1527](https://github.com/bulwarkmail/webmail/issues/1527)).
 - **Passkeys (1.1.0):** accounts in the internal directory can sign in with passkeys on Stalwart's login page. The relying party is the host of Stalwart's public URL, so the WebUI must be served on that host or a subdomain of it.
 
 Bulwark 1.21:

@@ -109,11 +109,13 @@ data:
       "stalwartUrl" (include "stalwart.jobsUrl" .)
       "adminAccount" (ternary $admin nil .Values.adminAccount.enabled)
       "lockTimeoutSeconds" (int .Values.provisioning.reconcile.activeDeadlineSeconds)
-      "restart" (dict "namespace" .Release.Namespace "statefulset" $fullname "settingsHash" (include "stalwart.settingsPlan" . | sha256sum) "timeoutSeconds" (int .Values.provisioning.reconcile.restartTimeoutSeconds))
-      "blobKey" (ternary (dict "description" (include "stalwart.blobKeyDescription" .) "email" .Values.encryption.blobKey.email "fileStorage" .Values.encryption.blobKey.fileStorage) nil (not (empty .Values.encryption.blobKey.existingSecret)))
+      "restart" (ternary (dict "namespace" .Release.Namespace "statefulset" $fullname "settingsHash" (include "stalwart.settingsPlan" . | sha256sum) "timeoutSeconds" (int .Values.provisioning.reconcile.restartTimeoutSeconds)) nil (eq (include "stalwart.settingsRestart" .) "true"))
+      "statefulset" (dict "namespace" .Release.Namespace "name" $fullname "timeoutSeconds" (int .Values.provisioning.reconcile.restartTimeoutSeconds))
+      "webui" (ternary (dict "mode" (include "stalwart.webuiMode" .) "resourceUrl" (printf "file://%s" (include "stalwart.webuiPath" .)) "image" (include "stalwart.webuiImage" .) "bundle" "/bundle/webui.zip" "replicaUrl" (printf "http://%s-{ordinal}.%s-headless.%s.svc:%s" $fullname $fullname .Release.Namespace (include "stalwart.managementPort" .)) "podName" (printf "%s-{ordinal}" $fullname)) nil (not (empty (include "stalwart.webuiMode" .))))
       "smtpCheck" (ternary (dict "host" $check.host "port" (int $check.port) "startTls" $check.startTls) nil $check.enabled)
       "accounts" $accounts
       | toPrettyJson | nindent 4 }}
+{{- if eq (include "stalwart.settingsRestart" .) "true" }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -209,6 +211,133 @@ spec:
                       path: ca.crt
         - name: tmp
           emptyDir: {}
+{{- end }}
+{{- if include "stalwart.webuiMode" . }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullname }}-webui
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "stalwart.labels" . | nindent 4 }}
+    app.kubernetes.io/component: webui
+  annotations:
+    {{- with (omit .Values.additionalAnnotations "helm.sh/hook" "helm.sh/hook-weight" "helm.sh/hook-delete-policy" "argocd.argoproj.io/hook" "argocd.argoproj.io/hook-delete-policy" "argocd.argoproj.io/sync-wave") }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    # After the reconcile Job (weight/wave 10), which may restart Stalwart. Also after a
+    # rollback, to point the WebUI at the bundle of the revision rolled back to.
+    helm.sh/hook: post-install,post-upgrade,post-rollback
+    helm.sh/hook-weight: "20"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/sync-wave: "20"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+spec:
+  activeDeadlineSeconds: {{ .Values.provisioning.reconcile.activeDeadlineSeconds }}
+  backoffLimit: {{ .Values.provisioning.reconcile.backoffLimit }}
+  template:
+    metadata:
+      labels:
+        {{- include "common.labels.standard" (dict "customLabels" (dict "app.kubernetes.io/name" (printf "%s-webui" (include "stalwart.name" .))) "context" .) | nindent 8 }}
+        app.kubernetes.io/component: webui
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $name }}
+      # The token is mounted explicitly below: short-lived and only in this container.
+      automountServiceAccountToken: false
+      {{- include "common.images.renderPullSecrets" (dict "images" (list .Values.provisioning.reconcile.image .Values.webui.image) "context" $) | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if eq (include "stalwart.webuiMode" .) "pin" }}
+      # The bundle the pods get, to check that each one serves it.
+      initContainers:
+        - name: bundle
+          image: {{ include "stalwart.webuiImage" . | quote }}
+          imagePullPolicy: {{ .Values.webui.image.pullPolicy }}
+          command: ["cp", "/webui/webui.zip", "/bundle/webui.zip"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml .Values.webui.resources | nindent 12 }}
+          volumeMounts:
+            - name: bundle
+              mountPath: /bundle
+      {{- end }}
+      containers:
+        - name: webui
+          image: {{ include "common.images.image" (dict "imageRoot" .Values.provisioning.reconcile.image "global" .Values.global) | quote }}
+          imagePullPolicy: {{ .Values.provisioning.reconcile.image.pullPolicy }}
+          command: ["python3", "-I", "/config/reconcile.py", "webui"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: CONFIG_FILE
+              value: /config/config.json
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: JOB_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: "metadata.labels['batch.kubernetes.io/controller-uid']"
+            {{- include "stalwart.jobsCredentials" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.provisioning.reconcile.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: kube-api-access
+              mountPath: /var/run/secrets/stalwart
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- if eq (include "stalwart.webuiMode" .) "pin" }}
+            - name: bundle
+              mountPath: /bundle
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: kube-api-access
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+        - name: tmp
+          emptyDir: {}
+        {{- if eq (include "stalwart.webuiMode" .) "pin" }}
+        - name: bundle
+          emptyDir:
+            sizeLimit: 16Mi
+        {{- end }}
+{{- end }}
 {{- if .Values.adminAccount.enabled }}
 ---
 apiVersion: batch/v1

@@ -1,9 +1,12 @@
 """Checks parts of tests/e2e/kind.sh without a cluster: python3 tests/test_e2e_harness.py"""
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
+import zipfile
 
 KIND = Path(__file__).resolve().parent / 'e2e' / 'kind.sh'
+KIND_WEBUI = Path(__file__).resolve().parent / 'e2e' / 'kind-webui.sh'
 
 
 class HarnessChecks(unittest.TestCase):
@@ -29,6 +32,24 @@ class HarnessChecks(unittest.TestCase):
                     self.assertIn('FAIL helm test', result.stdout)
                     self.assertIn('failures=1', result.stdout)
                     self.assertIn('test pod log: --namespace mail logs stalwart-test', result.stderr)
+
+
+    def test_webui_page_must_load_the_expected_bundle(self):
+        # An HTTP 200 from the previous bundle must not pass: pod_serves matches the hashed
+        # assets of the expected bundle's index.html on /admin and /account.
+        text = KIND_WEBUI.read_text()
+        functions = 'entry_assets() {' + text.split('entry_assets() {', 1)[1].split('every_pod_serves() {', 1)[0]
+        with tempfile.TemporaryDirectory() as work:
+            with zipfile.ZipFile(f'{work}/webui-2.1.1.zip', 'w') as z:
+                z.writestr('index.html', '<script src="./assets/index-NEW.js"></script><link href="./assets/index-NEW.css">')
+            for served, expected in (('index-NEW', 0), ('index-OLD', 1)):
+                with self.subTest(served=served):
+                    mocks = (f'work={work}\nforwards=()\nkubectl() {{ sleep 5; }}\n'
+                             f'curl() {{ case "$*" in *healthz*) return 0;; esac; echo "<script src=/admin/assets/{served}.js></script>'
+                             f'<link href=/admin/assets/{served}.css>"; }}\n')
+                    result = self.run_shell(mocks + functions + 'if pod_serves stalwart-0 2.1.1; then echo PASS; else echo REFUSED; fi\n')
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('PASS' if expected == 0 else 'REFUSED', result.stdout)
 
 
 if __name__ == '__main__':

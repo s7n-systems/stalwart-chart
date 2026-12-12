@@ -22,6 +22,9 @@ spec:
             type: {{ .type }}
             value: {{ .value | quote }}
         {{- end }}
+      {{- with .Values.gatewayAPI.httpRoute.timeouts }}
+      timeouts: {{- toYaml . | nindent 8 }}
+      {{- end }}
       backendRefs:
         {{- if eq .Values.gatewayAPI.httpRoute.backend "management" }}
         - name: {{ include "stalwart.fullname" . }}-management

@@ -112,6 +112,9 @@ Check that everything answers:
 {{- if $plain }}
 {{- $warnings = append $warnings (printf "Credentials set as plain values are kept in Helm's release history: %s. Prefer their existingSecret settings." (join ", " $plain)) }}
 {{- end }}
+{{- if and .Values.webui.pinned (not (include "stalwart.jobsCredentialsSet" .)) }}
+{{- $warnings = append $warnings "webui.pinned needs provisioning credentials (adminAccount, provisioning.existingSecret or provisioning.password): until then Stalwart keeps downloading its WebUI from GitHub." }}
+{{- end }}
 {{- if and .Values.webmail.enabled .Values.webmail.sharedStore.allowNoPassword }}
 {{- $warnings = append $warnings "webmail.sharedStore.allowNoPassword is set: make sure only the webmail pods can reach the store." }}
 {{- end }}

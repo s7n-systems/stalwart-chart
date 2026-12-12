@@ -1,0 +1,42 @@
+---
+# Stalwart for tests/e2e/kind-webui.sh: two replicas on a shared PostgreSQL, with Redis as
+# in-memory store and coordinator, and the WebUI pinned to a locally built bundle image.
+replicaCount: 2
+dataStore:
+  backend: "postgresql"
+  postgresql:
+    host: "postgres"
+    useTls: false
+    existingSecret: "postgres"
+    passwordSecretKey: "password"
+blobStore:
+  backend: "existing"
+inMemoryStore:
+  type: "redis"
+  redis:
+    url: "redis://redis:6379"
+coordinator:
+  type: "redis"
+  redis:
+    url: "redis://redis:6379"
+recoveryAdmin:
+  enabled: true
+  existingSecret: "stalwart-admin"
+provisioning:
+  existingSecret: "stalwart-admin"
+  passwordSecretKey: "password"
+domain: "example.org"
+hostname: "mail.example.org"
+webui:
+  pinned: true
+  image:
+    registry: "localhost"
+    repository: "stalwart-webui"
+    tag: "2.1.3"
+    digest: ""
+    pullPolicy: "Never"
+resources:
+  requests:
+    cpu: "50m"
+    memory: "256Mi"
+...

@@ -4,8 +4,10 @@ import copy
 import importlib.util
 import os
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
+import zipfile
 
 spec = importlib.util.spec_from_file_location('reconcile', Path(__file__).resolve().parents[1] / 'files/reconcile.py')
 r = importlib.util.module_from_spec(spec)
@@ -213,52 +215,6 @@ class ReconcileChecks(unittest.TestCase):
             ss['status'][key] = value
             self.assertFalse(r.rolled_out(ss), key)
 
-    def test_forced_restart_rolls_unchanged_settings(self):
-        self.stalwart.settings_marker.return_value = ('role', 'done', 'hash@1')
-        with patch.object(r.time, 'time', return_value=100):
-            r.restart(self.config, self.kube, self.stalwart, force=True)
-        self.kube.patch_statefulset.assert_called_once()
-        self.assertEqual([c.args[2:] for c in self.stalwart.set_settings_marker.call_args_list], [('pending', 'hash@100'), ('done', 'hash@100')])
-
-    def blob_stalwart(self, email, files, keys=None):
-        settings = {'Email': email, 'FileStorage': files}
-        calls = []
-        def call(method, args):
-            calls.append((method, args))
-            obj, verb = method[2:].split('/')
-            if obj == 'SymmetricKey':
-                return {'list': [{'id': 'x', 'description': 'other'}, {'id': 'k', 'description': 'Helm chart blob key'}] if keys is None else keys}
-            if verb == 'get':
-                return {'list': [{'id': 'singleton', 'blobEncryptionKey': settings[obj]}]}
-            settings[obj] = args['update']['singleton']['blobEncryptionKey']
-            return {'updated': {'singleton': None}}
-        stalwart = Mock()
-        stalwart.call.side_effect = call
-        return stalwart, settings, calls
-
-    def test_blob_key_points_settings_at_the_chart_key(self):
-        self.config['blobKey'] = {'description': 'Helm chart blob key', 'email': True, 'fileStorage': False}
-        stalwart, settings, calls = self.blob_stalwart(None, None)
-        self.assertTrue(r.blob_key(self.config, stalwart))
-        self.assertEqual(settings, {'Email': 'k', 'FileStorage': None})
-        # Unchanged on the next run: no update, no forced restart.
-        self.assertFalse(r.blob_key(self.config, stalwart))
-        self.assertEqual(sum(1 for m, _ in calls if m.endswith('/set')), 1)
-
-    def test_blob_key_disabled_clears_only_the_chart_key(self):
-        self.config['blobKey'] = {'description': 'Helm chart blob key', 'email': False, 'fileStorage': False}
-        stalwart, settings, _ = self.blob_stalwart('k', 'x')
-        self.assertTrue(r.blob_key(self.config, stalwart))
-        self.assertEqual(settings, {'Email': None, 'FileStorage': 'x'})
-
-    def test_blob_key_missing_or_unconfigured(self):
-        stalwart, _, calls = self.blob_stalwart(None, None, keys=[])
-        self.assertFalse(r.blob_key(self.config, stalwart))
-        self.assertEqual(calls, [])
-        self.config['blobKey'] = {'description': 'Helm chart blob key', 'email': True, 'fileStorage': True}
-        with self.assertRaises(r.Failure):
-            r.blob_key(self.config, stalwart)
-
     def test_ipv6_api_url(self):
         with patch.dict(os.environ, {'KUBERNETES_SERVICE_HOST': 'fd00::1', 'KUBERNETES_SERVICE_PORT': '443', 'KUBERNETES_API': ''}), patch.object(r.ssl, 'create_default_context'):
             self.assertEqual(r.Kubernetes().base, 'https://[fd00::1]:443')
@@ -266,6 +222,241 @@ class ReconcileChecks(unittest.TestCase):
 
 def b64(value):
     return base64.b64encode(value.encode()).decode()
+
+
+class WebUIChecks(unittest.TestCase):
+    NEW = 'ghcr.io/s7n-systems/stalwart-webui:2.2.0@sha256:' + 'b' * 64
+    OLD = 'ghcr.io/s7n-systems/stalwart-webui:2.1.1@sha256:' + 'a' * 64
+    NEW_URL = 'file:///opt/stalwart/webui/webui-2.2.0.zip'
+    OLD_URL = 'file:///opt/stalwart/webui/webui-2.1.1.zip'
+    UPDATE_APPS = {'create': {'webui': {'@type': 'UpdateApps'}}}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bundles = {}
+        for version, asset in (('new', 'index-NEW.js'), ('old', 'index-OLD.js'), ('up', 'index-UP.js')):
+            path = os.path.join(self.tmp.name, f'{version}.zip')
+            with zipfile.ZipFile(path, 'w') as z:
+                z.writestr('index.html', f'<script src="./assets/{asset}"></script><link href="./assets/style-{version}.css">')
+            self.bundles[version] = path
+        self.config = {'statefulset': {'namespace': 'mail', 'name': 'mail', 'timeoutSeconds': 30},
+                       'webui': {'mode': 'pin', 'resourceUrl': self.NEW_URL, 'image': self.NEW, 'bundle': self.bundles['new'],
+                                 'replicaUrl': 'http://mail-{ordinal}.mail-headless:8080', 'podName': 'mail-{ordinal}'}}
+        self.apps = [{'id': 'app', 'description': r.WEBUI_DESCRIPTION, 'enable': True, 'resourceUrl': self.OLD_URL}]
+        self.writes = []
+        # What each pod serves: the bundle of the URL Stalwart last loaded with UpdateApps.
+        self.serving = {0: 'old', 1: 'old'}
+        self.unreadable = set()  # pods without the file the URL names
+        self.github_down = False  # Stalwart's own download of the upstream bundle fails, silently
+        with open(self.bundles['up'], 'rb') as f:
+            self.upstream = f.read()
+
+        def call(method, args):
+            if method == 'x:Application/get':
+                return {'list': copy.deepcopy(self.apps)}
+            self.writes.append(args)
+            if method == 'x:Action/set':
+                url = self.apps[0]['resourceUrl'] if self.apps else ''
+                for pod in self.serving:
+                    if pod not in self.unreadable:
+                        if url in (r.WEBUI_UPSTREAM_URL, r.WEBUI_RESTORING_URL):
+                            self.serving[pod] = self.serving[pod] if self.github_down else 'up'
+                        else:
+                            self.serving[pod] = 'new' if url == self.NEW_URL else 'old' if url == self.OLD_URL else self.serving[pod]
+                return {'created': {'webui': {}}}
+            if method == 'x:Application/set':
+                if 'update' in args:
+                    for app in self.apps:
+                        app.update(args['update'].get(app['id'], {}))
+                    return {'updated': {k: None for k in args['update']}}
+                self.apps.append({'id': 'new', **args['create']['webui']})
+                return {'created': {'webui': {'id': 'new'}}}
+            raise AssertionError(method)
+        self.stalwart = Mock()
+        self.stalwart.call.side_effect = call
+
+        def page(url):
+            pod = int(url.split('mail-')[1].split('.')[0])
+            asset = {'new': 'index-NEW.js', 'old': 'index-OLD.js', 'up': 'index-UP.js'}[self.serving[pod]]
+            return f'<script src="/admin/assets/{asset}"></script><link href="/admin/assets/style-{self.serving[pod]}.css">'
+        self.kube = Mock()
+        self.states = [self.statefulset(self.NEW, updated=2)]
+        self.kube.get_statefulset.side_effect = lambda *a: self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        self.clock = [0]
+        def sleep(seconds):
+            self.clock[0] += seconds
+        self.patches = [patch.object(r.time, 'sleep', side_effect=sleep), patch.object(r.time, 'time', side_effect=lambda: self.clock[0]),
+                        patch.object(r, 'fetch_page', side_effect=page),
+                        patch.object(r, 'fetch_bundle', side_effect=self.download)]
+        for p in self.patches:
+            p.start()
+
+    def download(self, url):
+        # The Job's own download of the upstream bundle, which restoring checks the pods against.
+        self.downloads = getattr(self, 'downloads', []) + [url]
+        if self.upstream is None:
+            raise r.Failure(f'cannot download {url}')
+        return self.upstream
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+    @staticmethod
+    def statefulset(image, updated, replicas=2, ready=None):
+        return {'metadata': {'generation': 3},
+                'spec': {'replicas': replicas, 'template': {'spec': {'initContainers': [{'name': 'webui', 'image': image}]}}},
+                'status': {'observedGeneration': 3, 'updatedReplicas': updated, 'readyReplicas': replicas if ready is None else ready,
+                           'currentRevision': 'v3' if updated == replicas else 'v2', 'updateRevision': 'v3'}}
+
+    def test_switches_after_every_replica_has_the_bundle_and_checks_each(self):
+        # Two replicas: one updated, then both; the URL changes only after both have the file.
+        self.states = [self.statefulset(self.NEW, updated=1), self.statefulset(self.NEW, updated=1), self.statefulset(self.NEW, updated=2)]
+        r.webui(self.config, self.kube, self.stalwart)
+        self.assertEqual(self.kube.get_statefulset.call_count, 3)
+        # A new URL alone keeps the unpacked bundle in service: UpdateApps makes the pods load it.
+        self.assertEqual(self.writes, [{'update': {'app': {'resourceUrl': self.NEW_URL, 'enable': True}}}, self.UPDATE_APPS])
+        self.assertEqual(self.serving, {0: 'new', 1: 'new'})
+
+    def test_unready_replica_is_awaited(self):
+        self.states = [self.statefulset(self.NEW, updated=2, ready=1), self.statefulset(self.NEW, updated=2)]
+        r.webui(self.config, self.kube, self.stalwart)
+        self.assertEqual(len(self.writes), 2)
+
+    def test_pod_that_keeps_the_old_bundle_fails_the_run(self):
+        # Stalwart reports UpdateApps as done even when a pod cannot read the file.
+        self.unreadable = {1}
+        with self.assertRaisesRegex(r.Failure, r'not serving .* mail-1/admin/, mail-1/account/'):
+            r.webui(self.config, self.kube, self.stalwart)
+
+    def test_template_with_another_image_is_never_written_for(self):
+        # A later upgrade or a rollback changed the template: this Job must not name its bundle.
+        self.states = [self.statefulset(self.OLD, updated=2)]
+        with self.assertRaisesRegex(r.Failure, 'expects'):
+            r.webui(self.config, self.kube, self.stalwart)
+        self.assertEqual(self.writes, [])
+
+    def test_unfinished_rollout_times_out_without_writing(self):
+        self.states = [self.statefulset(self.NEW, updated=1)]
+        with self.assertRaisesRegex(r.Failure, 'did not roll out'):
+            r.webui(self.config, self.kube, self.stalwart)
+        self.assertEqual(self.writes, [])
+
+    def test_rollback_points_back_at_the_older_bundle(self):
+        # post-rollback runs the target revision's Job: it expects the old image and waits for it.
+        self.apps[0]['resourceUrl'] = self.NEW_URL
+        self.serving = {0: 'new', 1: 'new'}
+        self.config['webui'].update(resourceUrl=self.OLD_URL, image=self.OLD, bundle=self.bundles['old'])
+        self.states = [self.statefulset(self.NEW, updated=2), self.statefulset(self.OLD, updated=1), self.statefulset(self.OLD, updated=2)]
+        r.webui(self.config, self.kube, self.stalwart)
+        self.assertEqual(self.writes, [{'update': {'app': {'resourceUrl': self.OLD_URL, 'enable': True}}}, self.UPDATE_APPS])
+        self.assertEqual(self.serving, {0: 'old', 1: 'old'})
+
+    def test_current_url_served_everywhere_needs_nothing(self):
+        self.apps[0]['resourceUrl'] = self.NEW_URL
+        self.serving = {0: 'new', 1: 'new'}
+        r.webui(self.config, self.kube, self.stalwart)
+        self.assertEqual(self.writes, [])
+
+    def test_current_url_not_yet_loaded_runs_update_apps_only(self):
+        # An earlier run set the URL but stopped before UpdateApps.
+        self.apps[0]['resourceUrl'] = self.NEW_URL
+        r.webui(self.config, self.kube, self.stalwart)
+        self.assertEqual(self.writes, [self.UPDATE_APPS])
+        self.assertEqual(self.serving, {0: 'new', 1: 'new'})
+
+    def test_missing_application_is_created(self):
+        self.apps = []
+        r.webui(self.config, self.kube, self.stalwart)
+        self.assertEqual(self.writes, [{'create': {'webui': {'description': r.WEBUI_DESCRIPTION, 'enable': True,
+                                                             'resourceUrl': self.NEW_URL, 'urlPrefix': {'/admin': True, '/account': True}}}},
+                                       self.UPDATE_APPS])
+
+    def test_ambiguous_applications_fail(self):
+        self.apps.append({'id': 'other', 'description': 'Copy', 'resourceUrl': 'file:///opt/stalwart/webui/webui-2.0.0.zip'})
+        with self.assertRaisesRegex(r.Failure, 'look like the WebUI'):
+            r.webui(self.config, self.kube, self.stalwart)
+        self.assertEqual(self.writes, [])
+
+    def test_bundle_assets_are_read_from_index_html(self):
+        self.assertEqual(r.bundle_assets(self.bundles['new']), ['assets/index-NEW.js', 'assets/style-new.css'])
+
+    def restore(self):
+        self.config['webui']['mode'] = 'restore'
+        r.webui(self.config, self.kube, self.stalwart)
+
+    def test_restore_replaces_only_the_charts_url(self):
+        self.restore()
+        # The fragment marks the restore as unfinished until every pod serves the upstream bundle.
+        self.assertEqual(self.writes, [{'update': {'app': {'resourceUrl': r.WEBUI_RESTORING_URL}}}, self.UPDATE_APPS,
+                                       {'update': {'app': {'resourceUrl': r.WEBUI_UPSTREAM_URL}}}])
+        self.assertEqual(self.serving, {0: 'up', 1: 'up'})
+        self.assertEqual(self.downloads, [r.WEBUI_UPSTREAM_URL])
+
+        # Done: a rerun changes nothing and downloads nothing.
+        self.writes.clear()
+        self.downloads.clear()
+        self.restore()
+        self.assertEqual((self.writes, self.downloads), ([], []))
+
+        self.apps[0]['resourceUrl'] = 'https://mirror.example.org/webui.zip'
+        self.restore()
+        self.assertEqual((self.writes, self.downloads), ([], []))
+        self.apps = []
+        self.restore()
+        self.assertEqual(self.writes, [])
+
+    def test_restore_never_fails_on_a_server_the_chart_never_pinned(self):
+        # The default (webui.pinned false) runs the restore on every upgrade: applications the
+        # chart did not pin, however many, are left alone and nothing is downloaded.
+        self.apps = [{'id': 'a', 'description': r.WEBUI_DESCRIPTION, 'resourceUrl': r.WEBUI_UPSTREAM_URL},
+                     {'id': 'b', 'description': r.WEBUI_DESCRIPTION, 'resourceUrl': 'https://mirror.example.org/webui.zip'}]
+        self.restore()
+        self.assertEqual((self.writes, getattr(self, 'downloads', [])), ([], []))
+        # Pinning still refuses to guess between them.
+        self.config['webui']['mode'] = 'pin'
+        with self.assertRaisesRegex(r.Failure, 'look like the WebUI'):
+            r.webui(self.config, self.kube, self.stalwart)
+
+    def test_restore_resumes_after_the_url_was_written(self):
+        # An earlier run wrote the URL, then died or UpdateApps failed: the retry still reloads.
+        self.apps[0]['resourceUrl'] = r.WEBUI_RESTORING_URL
+        self.restore()
+        self.assertEqual(self.writes, [self.UPDATE_APPS, {'update': {'app': {'resourceUrl': r.WEBUI_UPSTREAM_URL}}}])
+        self.assertEqual(self.serving, {0: 'up', 1: 'up'})
+
+    def test_restore_finds_a_renamed_application_by_its_marker(self):
+        self.apps[0].update(description='Our WebUI', resourceUrl=r.WEBUI_RESTORING_URL)
+        self.restore()
+        self.assertEqual(self.apps[0]['resourceUrl'], r.WEBUI_UPSTREAM_URL)
+
+    def test_restore_keeps_the_marker_until_every_pod_serves_upstream(self):
+        # Stalwart takes UpdateApps but cannot download the bundle: the pods keep the pinned one.
+        self.github_down = True
+        with self.assertRaisesRegex(r.Failure, r'not serving the upstream WebUI .* mail-0/admin/.*reach GitHub'):
+            self.restore()
+        self.assertEqual(self.apps[0]['resourceUrl'], r.WEBUI_RESTORING_URL)
+        # Once Stalwart can download it, the retry finishes.
+        self.github_down = False
+        self.writes.clear()
+        self.restore()
+        self.assertEqual(self.writes, [self.UPDATE_APPS, {'update': {'app': {'resourceUrl': r.WEBUI_UPSTREAM_URL}}}])
+
+    def test_restore_without_the_upstream_bundle_writes_nothing(self):
+        self.upstream = None
+        with self.assertRaisesRegex(r.Failure, 'cannot download'):
+            self.restore()
+        self.assertEqual(self.writes, [])
+
+    def test_restore_keeps_the_marker_when_update_apps_fails(self):
+        self.config['webui']['mode'] = 'restore'
+        call = self.stalwart.call.side_effect
+        self.stalwart.call.side_effect = lambda method, args: ({'notCreated': {'webui': {'type': 'serverFail'}}}
+                                                               if method == 'x:Action/set' else call(method, args))
+        with self.assertRaisesRegex(r.Failure, 'UpdateApps'):
+            r.webui(self.config, self.kube, self.stalwart)
+        self.assertEqual(self.apps[0]['resourceUrl'], r.WEBUI_RESTORING_URL)
 
 
 class AdminBootstrapChecks(unittest.TestCase):
@@ -422,7 +613,7 @@ class AdminBootstrapChecks(unittest.TestCase):
         self.config['accounts'] = []
         calls = []
         r.reconcile_account.side_effect = lambda config, account, kube, stalwart: calls.append((config['smtpCheck'], account['id']))
-        with patch.object(r, 'Kubernetes', return_value=self.kube), patch.object(r, 'blob_key', return_value=False), \
+        with patch.object(r, 'Kubernetes', return_value=self.kube), \
                 patch.object(r, 'restart'), patch.object(r.sys, 'argv', ['reconcile.py']), \
                 patch.dict(os.environ, {'STALWART_USER': 'chart-admin@stalwart.internal', 'STALWART_PASSWORD': 'x', 'CONFIG_FILE': '/dev/null'}), \
                 patch.object(r.json, 'load', return_value=self.config), patch('builtins.open'):

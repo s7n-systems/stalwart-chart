@@ -322,8 +322,9 @@ Helm chart blob key
 
 {{/* Blob compression and server-side blob encryption (Stalwart 1.0.3). The SymmetricKey reads
      its secret from STALWART_BLOB_KEY, so the key never enters the plan; it is matched by its
-     description. Stalwart (1.0.3 to 1.1.0) does not resolve #references in blobEncryptionKey, so the
-     reconcile Job points Email and FileStorage at the key by its id. */}}
+     description, and Email and FileStorage refer to it as #blob-key (resolved since Stalwart
+     1.2.3). With the key managed here, email or fileStorage false clears that setting. Part of
+     the settings plan, so a change restarts Stalwart, which loads keys at startup. */}}
 {{- define "stalwart.blobPlan" -}}
 {{- $k := .Values.encryption.blobKey -}}
 {{- $lines := list -}}
@@ -331,9 +332,17 @@ Helm chart blob key
 {{- $key := dict "description" (include "stalwart.blobKeyDescription" .) "cipher" $k.cipher "key" (dict "@type" "EnvironmentVariable" "variableName" "STALWART_BLOB_KEY") -}}
 {{- $lines = append $lines (dict "@type" "upsert" "object" "SymmetricKey" "matchOn" (list "description") "value" (dict "blob-key" $key) | toJson) -}}
 {{- end -}}
-{{- with .Values.blobStore.compression -}}
-{{- $lines = append $lines (dict "@type" "update" "object" "Email" "value" (dict "compressionAlgorithm" .) | toJson) -}}
-{{- $lines = append $lines (dict "@type" "update" "object" "FileStorage" "value" (dict "compressionAlgorithm" .) | toJson) -}}
+{{- range $object, $enabled := dict "Email" $k.email "FileStorage" $k.fileStorage -}}
+{{- $value := dict -}}
+{{- with $.Values.blobStore.compression -}}
+{{- $_ := set $value "compressionAlgorithm" . -}}
+{{- end -}}
+{{- if $k.existingSecret -}}
+{{- $_ := set $value "blobEncryptionKey" (ternary "#blob-key" nil $enabled) -}}
+{{- end -}}
+{{- if $value -}}
+{{- $lines = append $lines (dict "@type" "update" "object" $object "value" $value | toJson) -}}
+{{- end -}}
 {{- end -}}
 {{- join "\n" $lines -}}
 {{- end -}}
@@ -350,11 +359,61 @@ Helm chart blob key
 {{- if $e.apiKey.existingSecret -}}
 {{- $_ := set $value "apiKey" (dict "@type" "EnvironmentVariable" "variableName" "STALWART_ENTERPRISE_API_KEY") -}}
 {{- end -}}
-{{- with $e.logo -}}
-{{- $_ := set $value "logo" . -}}
-{{- end -}}
 {{- if $value -}}
 {{- dict "@type" "update" "object" "Enterprise" "value" $value | toJson -}}
+{{- end -}}
+{{- end -}}
+
+{{/* True when the Jobs have credentials for Stalwart. */}}
+{{- define "stalwart.jobsCredentialsSet" -}}
+{{- if or .Values.adminAccount.enabled .Values.provisioning.existingSecret .Values.provisioning.password -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* What the WebUI Job does: "pin" (webui.pinned) points Stalwart at the bundle in webui.image;
+     "restore" gives back Stalwart's upstream URL if the chart pinned it before, and otherwise
+     changes nothing. Empty without credentials, when nothing can talk to Stalwart. */}}
+{{- define "stalwart.webuiMode" -}}
+{{- if include "stalwart.jobsCredentialsSet" . -}}
+{{- ternary "pin" "restore" .Values.webui.pinned -}}
+{{- end -}}
+{{- end -}}
+
+{{/* True when the pods get the bundle: only while pinned. */}}
+{{- define "stalwart.webuiMounted" -}}
+{{- if eq (include "stalwart.webuiMode" .) "pin" -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* The bundle's path in the pod. The version is in the file name: Stalwart deletes its cached
+     bundle when resourceUrl changes and loads the new file on every pod. */}}
+{{- define "stalwart.webuiPath" -}}
+{{- printf "/opt/stalwart/webui/webui-%s.zip" .Values.webui.image.tag -}}
+{{- end -}}
+
+{{- define "stalwart.webuiImage" -}}
+{{- include "common.images.image" (dict "imageRoot" .Values.webui.image "global" .Values.global) -}}
+{{- end -}}
+
+{{/* Exchange protocols (Stalwart 1.2). Only the values that are set are written: with
+     exchange.enabled left at null the chart leaves the switch to the WebUI. maxHeartbeat is a
+     Duration, which the API takes in milliseconds. */}}
+{{- define "stalwart.exchangePlan" -}}
+{{- $x := .Values.exchange -}}
+{{- $value := dict -}}
+{{- if not (kindIs "invalid" $x.enabled) -}}
+{{- $_ := set $value "enable" $x.enabled -}}
+{{- end -}}
+{{- with $x.maxHeartbeatSeconds -}}
+{{- $_ := set $value "maxHeartbeat" (mul (int .) 1000) -}}
+{{- end -}}
+{{- with $x.maxDevices -}}
+{{- $_ := set $value "maxDevices" (int .) -}}
+{{- end -}}
+{{- if $value -}}
+{{- dict "@type" "update" "object" "Exchange" "value" $value | toJson -}}
 {{- end -}}
 {{- end -}}
 
@@ -599,12 +658,12 @@ Helm chart blob key
 {{- end -}}
 
 {{- define "stalwart.validateSystemAccounts" -}}
-{{- if eq (include "stalwart.reconcileEnabled" .) "true" -}}
+{{- if eq (include "stalwart.rolloutAwaited" .) "true" -}}
 {{- if eq .Values.updateStrategy.type "OnDelete" -}}
-{{- fail "updateStrategy.type OnDelete: the reconcile Job applies settings by a rolling restart of the StatefulSet, which OnDelete never performs; use RollingUpdate" -}}
+{{- fail "updateStrategy.type OnDelete: the reconcile Job applies settings, and the WebUI Job a new WebUI, only after a rolling update of the StatefulSet, which OnDelete never performs; use RollingUpdate (or webui.pinned: false without other provisioned settings)" -}}
 {{- end -}}
 {{- if gt (int (dig "rollingUpdate" "partition" 0 .Values.updateStrategy)) 0 -}}
-{{- fail "updateStrategy.rollingUpdate.partition above 0: the reconcile Job waits until every pod runs the new settings, which a partition prevents" -}}
+{{- fail "updateStrategy.rollingUpdate.partition above 0: the reconcile and WebUI Jobs wait until every pod runs the current template, which a partition prevents" -}}
 {{- end -}}
 {{- end -}}
 {{- if and .Values.systemAccounts.smtpCheck.enabled (not .Values.systemAccounts.smtpCheck.host) -}}
@@ -636,14 +695,37 @@ Helm chart blob key
 {{/* True when the reconcile Job and its RBAC are rendered: with provisioning, or for the
      administrator account's bootstrap. */}}
 {{- define "stalwart.reconcileEnabled" -}}
-{{- if or (eq (include "stalwart.provisioningEnabled" .) "true") .Values.adminAccount.enabled -}}
+{{- if or (eq (include "stalwart.settingsRestart" .) "true") (include "stalwart.webuiMode" .) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* True when the reconcile Job's main run is needed: it restarts Stalwart for new settings,
+     publishes app passwords and keeps the administrator account. */}}
+{{- define "stalwart.settingsRestart" -}}
+{{- if or (eq (include "stalwart.settingsProvisioned" .) "true") .Values.adminAccount.enabled -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* True when a Job waits for rollouts of the StatefulSet: the reconcile Job's restarts, and the
+     WebUI Job before it names a new bundle. */}}
+{{- define "stalwart.rolloutAwaited" -}}
+{{- if or (eq (include "stalwart.settingsRestart" .) "true") (eq (include "stalwart.webuiMode" .) "pin") -}}
 true
 {{- end -}}
 {{- end -}}
 
 {{/* True when the CLI apply Job has at least one plan line to run. */}}
 {{- define "stalwart.provisioningEnabled" -}}
-{{- if or (eq .Values.blobStore.backend "s3") (and .Values.metrics.enabled .Values.metrics.provision) .Values.encryption.provision .Values.encryption.blobKey.existingSecret .Values.blobStore.compression (include "stalwart.enterprisePlan" .) .Values.oidc.enabled .Values.inMemoryStore.type .Values.coordinator.type .Values.systemAccounts.accounts .Values.provisioning.extraPlan .Values.logging.console.enabled .Values.hostname .Values.tls.enabled -}}
+{{- if eq (include "stalwart.settingsProvisioned" .) "true" -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* True when the plan has settings or system accounts. */}}
+{{- define "stalwart.settingsProvisioned" -}}
+{{- if or (eq .Values.blobStore.backend "s3") (and .Values.metrics.enabled .Values.metrics.provision) .Values.encryption.provision .Values.encryption.blobKey.existingSecret .Values.blobStore.compression (include "stalwart.enterprisePlan" .) (include "stalwart.exchangePlan" .) .Values.oidc.enabled .Values.inMemoryStore.type .Values.coordinator.type .Values.systemAccounts.accounts .Values.provisioning.extraPlan .Values.logging.console.enabled .Values.hostname .Values.tls.enabled -}}
 true
 {{- end -}}
 {{- end -}}
@@ -666,9 +748,9 @@ true
 {{- end -}}
 {{- end -}}
 
-{{/* Server settings applied by the provisioning Job: the chart's own, then extraPlan. Stalwart
-     reads them at startup, so the reconcile Job restarts it when this plan changed. */}}
-{{- define "stalwart.settingsPlan" -}}
+{{/* The chart's own server settings. Stalwart reads them at startup, so the reconcile Job
+     restarts it when they (or extraPlan) changed. */}}
+{{- define "stalwart.chartSettingsPlan" -}}
 {{- $lines := list -}}
 {{- if eq .Values.blobStore.backend "s3" -}}
 {{- $lines = append $lines (include "stalwart.blobStorePlan" .) -}}
@@ -683,6 +765,9 @@ true
 {{- $lines = concat $lines (splitList "\n" .) -}}
 {{- end -}}
 {{- with include "stalwart.enterprisePlan" . -}}
+{{- $lines = append $lines . -}}
+{{- end -}}
+{{- with include "stalwart.exchangePlan" . -}}
 {{- $lines = append $lines . -}}
 {{- end -}}
 {{- if .Values.inMemoryStore.type -}}
@@ -715,16 +800,32 @@ true
 {{- end -}}
 {{- $lines = append $lines (dict "@type" "update" "object" "SystemSettings" "value" $settings | toJson) -}}
 {{- end -}}
+{{- join "\n" $lines -}}
+{{- end -}}
+
+{{/* provisioning.extraPlan, one JSON line per entry, after the chart's own lines. */}}
+{{- define "stalwart.extraPlan" -}}
+{{- $lines := list -}}
 {{- range .Values.provisioning.extraPlan -}}
 {{- $lines = append $lines (toJson .) -}}
 {{- end -}}
 {{- join "\n" $lines -}}
 {{- end -}}
 
-{{/* The provisioning Job's plan: the settings, then the system accounts, which need no restart. */}}
+{{/* The settings Stalwart reads at startup: the chart's and extraPlan. The reconcile Job hashes
+     this to decide on a restart. */}}
+{{- define "stalwart.settingsPlan" -}}
+{{- $lines := list -}}
+{{- with include "stalwart.chartSettingsPlan" . }}{{ $lines = append $lines . }}{{ end -}}
+{{- with include "stalwart.extraPlan" . }}{{ $lines = append $lines . }}{{ end -}}
+{{- join "\n" $lines -}}
+{{- end -}}
+
+{{/* The provisioning Job's plan: the chart's settings, extraPlan, then the system accounts. */}}
 {{- define "stalwart.provisioningPlan" -}}
 {{- $lines := list -}}
-{{- with include "stalwart.settingsPlan" . }}{{ $lines = append $lines . }}{{ end -}}
+{{- with include "stalwart.chartSettingsPlan" . }}{{ $lines = append $lines . }}{{ end -}}
+{{- with include "stalwart.extraPlan" . }}{{ $lines = append $lines . }}{{ end -}}
 {{- if .Values.systemAccounts.accounts -}}
 {{- $lines = append $lines (include "stalwart.systemAccountsPlan" .) -}}
 {{- end -}}

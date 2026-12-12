@@ -33,4 +33,10 @@ repos:
         language: "system"
         pass_filenames: false
         files: "^(files/|tests/test_reconcile[.]py$)"
+      - id: "webui-compat-tests"
+        name: "WebUI compatibility unit tests"
+        entry: "python3 tests/test_webui_compat.py"
+        language: "system"
+        pass_filenames: false
+        files: "^(scripts/webui_compat[.]py|tests/test_webui_compat[.]py)$"
 ...

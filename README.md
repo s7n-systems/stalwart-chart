@@ -47,7 +47,7 @@ The chart deploys Stalwart 1.0 as a StatefulSet and configures it the way Stalwa
 - [Install](#install)
 - [First-time setup](#first-time-setup)
 - [Configuration](#configuration)
-  - [Images](#images) · [Credentials](#credentials) · [Storage](#storage) · [Server settings](#server-settings)
+  - [Images](#images) · [WebUI](#webui) · [Credentials](#credentials) · [Storage](#storage) · [Server settings](#server-settings)
   - [Networking](#networking) · [TLS certificates](#tls-certificates) · [Monitoring](#monitoring) · [Authentication](#authentication)
   - [Enterprise edition](#enterprise-edition) · [Administrator account](#administrator-account) · [System accounts](#system-accounts) · [Webmail](#webmail) · [Scaling](#scaling) · [Security](#security)
 - [Operations](#operations)
@@ -60,12 +60,12 @@ The chart deploys Stalwart 1.0 as a StatefulSet and configures it the way Stalwa
 | | |
 | --- | --- |
 | **Storage** | External PostgreSQL (default) or local RocksDB as the database; S3 or any S3-compatible service for mail blobs |
-| **Declarative settings** | Blob store, server hostname and default domain, Prometheus exporter, logging, OIDC directory, in-memory store, cluster coordinator, encryption at rest, blob encryption and compression, Enterprise license and logo applied by a CLI Job; anything else through `provisioning.extraPlan` |
+| **Declarative settings** | Blob store, server hostname and default domain, Prometheus exporter, logging, OIDC directory, in-memory store, cluster coordinator, encryption at rest, blob encryption and compression, Enterprise license, Exchange protocols applied by a CLI Job; anything else through `provisioning.extraPlan` |
 | **Administrator account** | No static administrator: the Jobs use an app password that works only from inside the Stalwart pod |
 | **System accounts** | Send-only accounts for other applications, with app passwords published to Secrets |
-| **Exposure** | Mail Service for SMTP, IMAP, POP3 and ManageSieve (LoadBalancer or NodePort); Ingress or Gateway API HTTPRoute for the web UI, JMAP and DAV; Gateway API TCPRoutes for mail ports; dual-stack |
+| **Exposure** | Mail Service for SMTP, IMAP, POP3 and ManageSieve (LoadBalancer or NodePort); Ingress or Gateway API HTTPRoute for the web UI, JMAP, DAV and Exchange clients; Gateway API TCPRoutes for mail ports; dual-stack |
 | **Scaling** | HorizontalPodAutoscaler with a conservative scale-down, PodDisruptionBudget, anti-affinity presets, topology spread, priority classes, sidecars, NATS/Redis/Kafka/Zenoh coordination |
-| **Security** | Non-root, read-only root filesystem, all capabilities dropped except `NET_BIND_SERVICE`, no ServiceAccount token in the Stalwart and webmail pods, images pinned by digest, optional NetworkPolicies and Kyverno policies |
+| **Security** | Non-root, read-only root filesystem, all capabilities dropped except `NET_BIND_SERVICE`, no ServiceAccount token in the Stalwart and webmail pods, images pinned by digest, WebUI served from a pinned image instead of downloaded at runtime, optional NetworkPolicies and Kyverno policies |
 | **Observability** | Prometheus exporter with optional Basic authentication and ServiceMonitor; logs to stdout; `helm test` checks every mail port |
 | **Certificates** | Default certificate from a Secret or a cert-manager Certificate, registered in Stalwart and reloaded on a schedule without restarting pods |
 | **Webmail** | Bulwark JMAP webmail with OAuth/OIDC login, masked email addresses, branding (logos, colours, login page), its own autoscaling, PDB and persistence |
@@ -103,7 +103,7 @@ Copy the example to `my-values.yaml`, set the database host, bucket, `hostname` 
 
 ```sh
 helm upgrade --install stalwart oci://ghcr.io/s7n-systems/charts/stalwart \
-  --version 0.7.1 --namespace stalwart -f my-values.yaml --timeout 15m
+  --version 0.8.0 --namespace stalwart -f my-values.yaml --timeout 15m
 ```
 
 The chart validates required storage settings and credential references before rendering. It cannot check whether referenced Secrets exist or whether external services are reachable; these failures can still leave an incomplete installation. To install from a checkout instead, use `.` as the chart: Bitnami Common is vendored in `charts/`, so no dependency download is needed.
@@ -113,7 +113,7 @@ The chart validates required storage settings and credential references before r
 Release builds are signed keylessly with cosign 3 from this repository's release workflow. Cosign 3 stores the signature as an OCI referrer in the new bundle format; verify with cosign 3 or newer (cosign 2 reports "no signatures found"):
 
 ```sh
-cosign verify ghcr.io/s7n-systems/charts/stalwart:0.7.1 \
+cosign verify ghcr.io/s7n-systems/charts/stalwart:0.8.0 \
   --certificate-identity-regexp '^https://github\.com/s7n-systems/stalwart-chart/\.github/workflows/release\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -123,7 +123,7 @@ cosign verify ghcr.io/s7n-systems/charts/stalwart:0.7.1 \
 For an interactive first-time setup, use recovery mode, which suspends mail services and opens only the management listener. You can instead provision domains and other settings through `provisioning.extraPlan` during a normal installation.
 
 ```sh
-helm upgrade --install stalwart oci://ghcr.io/s7n-systems/charts/stalwart --version 0.7.1 \
+helm upgrade --install stalwart oci://ghcr.io/s7n-systems/charts/stalwart --version 0.8.0 \
   --namespace stalwart -f my-values.yaml --set recoveryMode.enabled=true --timeout 15m
 kubectl --namespace stalwart port-forward svc/stalwart-management 8080:8080
 ```
@@ -138,9 +138,36 @@ Every option is listed under [Values](#values). This section explains how the pa
 
 ### Images
 
-The Stalwart, CLI and Bulwark images are pinned by digest. **Changing a tag alone does not change the image:** set the matching `digest` too, or clear it to follow the tag. This applies to `image`, `provisioning.image` and `webmail.image`. With digests, `pullPolicy: IfNotPresent` is always correct. `global.imageRegistry` replaces all three registries for a mirror.
+The Stalwart, CLI, WebUI and Bulwark images are pinned by digest. **Changing a tag alone does not change the image:** set the matching `digest` too, or clear it to follow the tag. This applies to `image`, `provisioning.image`, `webui.image` and `webmail.image`. With digests, `pullPolicy: IfNotPresent` is always correct. `global.imageRegistry` replaces all registries for a mirror.
 
 [Renovate](renovate.json) opens weekly PRs that move tag and digest together; for Stalwart it also moves `appVersion`. Keep image blocks in `values.yaml` in the order `registry`, `repository`, `tag`, `digest`, or Renovate stops matching them.
+
+### WebUI
+
+Stalwart's web interface (admin console and account manager) is not part of its image: by default Stalwart downloads it from GitHub on first start and keeps it for 90 days. The chart leaves it that way unless you set `webui.pinned: true`. Then it serves the WebUI from an image, [`ghcr.io/s7n-systems/stalwart-webui`](https://github.com/s7n-systems/stalwart-webui), which holds the unmodified release bundle, pinned by version and checksum and signed with cosign. An init container copies the bundle into each pod, and the WebUI Job points Stalwart's WebUI application at it (`file:///opt/stalwart/webui/webui-<version>.zip`). The pods download nothing, and the WebUI version is in `values.yaml` like every other component.
+
+```yaml
+webui:
+  pinned: true
+```
+
+Pinning also keeps the WebUI in step with Stalwart: after an upgrade that needs a newer WebUI, an unpinned server keeps the copy it downloaded until it is 90 days old, or until you run "Update applications" under Management > Actions (`stalwart-cli create Action/UpdateApps`).
+
+The WebUI Job runs after every install, upgrade and rollback (`helm rollback`), as the last hook. When pinning, it:
+
+1. waits until the StatefulSet's template carries this release's WebUI image and has rolled out to every ready pod, so each pod has the file before Stalwart's one, cluster-wide URL names it. A template with another image (a later upgrade or rollback under way) fails the Job without a change;
+2. sets the URL and runs Stalwart's `UpdateApps` action: a new URL alone only drops Stalwart's stored bundle, and running pods keep serving the one they unpacked;
+3. checks `/admin` and `/account` on every pod for the assets of its own copy of the bundle, because Stalwart reports success even when a pod cannot read the file.
+
+This needs a rolling update without a partition: while pinned, the chart refuses `updateStrategy.type: OnDelete` and `rollingUpdate.partition` above 0.
+
+- **Credentials:** the WebUI Job needs `adminAccount`, `provisioning.existingSecret` or `provisioning.password`. Without them `pinned: true` has no effect, and the install notes say so.
+- **Not pinned:** with credentials, the WebUI Job still runs, but only to undo a pin of an earlier release: if Stalwart's URL is the chart's `file://` URL, it gives back Stalwart's upstream URL and runs `UpdateApps`; otherwise it changes nothing and downloads nothing. Stalwart reports `UpdateApps` as done even when its download failed, so the Job downloads the upstream bundle as well and waits until every pod serves it. This needs egress to GitHub, for Stalwart and for the Job; without it, the Job fails and Stalwart keeps serving the pinned bundle from its database. Until every pod serves the upstream bundle, the URL carries the fragment `#restoring`, which is not part of the download; a retried Job finds it and runs `UpdateApps` again. During that upgrade, the new pods no longer get the bundle file, which is harmless: Stalwart serves the copy stored in its database, and only a pod that has to load the WebUI again from the URL (for example after the blob store was restored) would find no file.
+- **Removing credentials:** set `pinned: false` while the credentials still work, then remove them. Without credentials the chart cannot change the URL.
+- **Rollbacks:** between chart versions that pin the WebUI, `helm rollback` runs the target revision's WebUI Job, which waits for that revision's pods and points the WebUI at their bundle. Rolling back to a chart before 0.8.0 runs no WebUI Job: upgrade with `webui.pinned: false` first, then roll back. Argo CD runs the Job as a PostSync hook; it rolls back by syncing an earlier revision, which runs the Job as well.
+- **First start:** a new server creates its WebUI application with the GitHub URL and tries that download once, before the Job replaces the URL. To rule out even that request, deny the pods egress to GitHub; the chart's NetworkPolicies cover ingress only.
+- **The application:** the Job changes only the URL of the application named "Stalwart Web Interface" (Stalwart's default), or of one carrying the chart's `file://` URL, and enables it. It creates the application with the prefixes `/admin` and `/account` if none exists, and fails when several match.
+- **Updates and checks:** Renovate moves `webui.image` to new WebUI releases. CI checks that the pinned digest is signed by the stalwart-webui repository's publishing workflow and that the bundle loads on the Stalwart version the chart ships (`scripts/verify-webui-image.sh`).
 
 ### Credentials
 
@@ -285,6 +312,40 @@ gatewayAPI:
 
 Each `tcpRoutes` key names a `service.ports` entry and needs a TCP listener on the Gateway; the mail protocol's TLS passes through unchanged. Set `gatewayAPI.tcpRouteApiVersion` to `gateway.networking.k8s.io/v1alpha2` for older CRDs. Cross-namespace Gateways must allow routes from the release namespace.
 
+#### Exchange clients
+
+Stalwart 1.2 speaks Microsoft's protocols for Outlook (MAPI over HTTP), Apple Mail, Calendar and Contacts (EWS) and phones (ActiveSync), with Autodiscover. They are off by default; `exchange.enabled: true` turns them on through the provisioning Job, so it needs provisioning credentials. They use the same HTTP route as the web UI and JMAP, so the Ingress or HTTPRoute needs no extra paths, only the `autodiscover` host and a longer timeout:
+
+```yaml
+exchange:
+  enabled: true
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    # ActiveSync holds a request open until there is new mail, up to Exchange's maxHeartbeat (59 minutes).
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3660"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3660"
+  hosts:
+    - host: mail.example.org
+      paths: [{path: /, pathType: Prefix}]
+    - host: autodiscover.example.org
+      paths: [{path: /, pathType: Prefix}]
+  tls:
+    - secretName: mail-example-org-tls
+      hosts: [mail.example.org, autodiscover.example.org]
+```
+
+- **Autodiscover:** clients look up `autodiscover.<domain>` for each mail domain, so add a DNS record (a CNAME to the mail host), the host and the certificate name per domain. Where a certificate cannot cover that name, an SRV record `_autodiscover._tcp.<domain>` pointing to the mail host on port 443 works too. The advertised endpoints use Stalwart's public URL, which must be the address the Ingress or Gateway serves.
+- **Timeouts:** the read timeout of the Ingress controller or Gateway must exceed `maxHeartbeat`, or devices reconnect constantly. With Gateway API, set `gatewayAPI.httpRoute.timeouts` (for example `{request: "3660s"}`), or lower `exchange.maxHeartbeatSeconds` to fit the proxy.
+- **Concurrent requests:** each waiting ActiveSync request occupies one of the account's concurrent HTTP requests (`Jmap.maxConcurrentRequests`, 4 by default). Raise it for users with several devices.
+- **Several replicas:** Outlook's MAPI sessions and ActiveSync's duplicate-send protection live in the in-memory store; set `inMemoryStore` so every pod shares them.
+- **Permissions:** the Jobs' account needs `sysExchangeUpdate`. On servers installed before Stalwart 1.2.0, the default administrator role lacks it, so with `adminAccount` the provisioning Job fails until the role permissions are updated ([upgrade notes](docs/upgrading.md)). `recoveryAdmin` has every permission.
+- **Turning it off:** `exchange.enabled: false` switches the protocols off again; leaving it at `null` keeps whatever is stored, including a switch set in the WebUI.
+- **Sign-in:** HTTP Basic (email address and password) or an OAuth token; NTLM and Kerberos are not supported. Accounts with two-factor authentication sign in with an app password. While Exchange is enabled, Stalwart also decodes Basic credentials more leniently on its other HTTP endpoints.
+
+See Stalwart's [Exchange documentation](https://stalw.art/docs/email/exchange/) for the global address list, free/busy sharing and client limitations.
+
 ### TLS certificates
 
 Stalwart can obtain certificates itself over ACME. To use a certificate from Kubernetes instead, set `tls`: the chart mounts the Secret at `/etc/stalwart/tls`, registers it in Stalwart and makes it the default certificate for all listeners. With `tls.certManager`, the chart also requests the certificate from cert-manager:
@@ -348,7 +409,7 @@ blobStore:
   compression: zstd   # optional: lz4 (Stalwart's default), zstd or none
 ```
 
-The provisioning Job creates a `SymmetricKey` that reads the key from the `STALWART_BLOB_KEY` environment variable, so the key never appears in the plan. The reconcile Job then makes it the key for new mail and file blobs and restarts Stalwart. `encryption.blobKey.email: false` or `fileStorage: false` stops encrypting new blobs of that kind; blobs already encrypted stay readable as long as the key exists. Stalwart records the key's fingerprint: if the key in the Secret or `cipher` changes later, Stalwart refuses to load the key and cannot store new mail until the original key is back.
+The provisioning Job creates a `SymmetricKey` that reads the key from the `STALWART_BLOB_KEY` environment variable, so the key never appears in the plan, and makes it the key for new mail and file blobs; the reconcile Job then restarts Stalwart, which loads keys at startup. `encryption.blobKey.email: false` or `fileStorage: false` stops encrypting new blobs of that kind (it clears the setting, also when it names a key of your own); blobs already encrypted stay readable as long as the key exists. Stalwart records the key's fingerprint: if the key in the Secret or `cipher` changes later, Stalwart refuses to load the key and cannot store new mail until the original key is back.
 
 Existing blobs keep their previous encryption and compression. To rewrite them, look up the key's id and start a `BlobRecode` task once through the management Service (`kubectl port-forward svc/<fullname>-management 8080:8080`):
 
@@ -379,7 +440,6 @@ enterprise:
   # or a fixed license:
   # licenseKey:
   #   existingSecret: stalwart-license    # key license-key
-  logo: "data:image/svg+xml;base64,PHN2Zy..."   # base64 -w0 logo.svg
 ```
 
 Set one of the two: Stalwart stores the license it renews in place of the configured key, which the chart would overwrite on every upgrade. Stalwart reads the key only at startup, and the chart cannot see changes to your Secret, so restart Stalwart after replacing it:
@@ -387,7 +447,6 @@ Set one of the two: Stalwart stores the license it renews in place of the config
 ```sh
 kubectl -n <namespace> rollout restart statefulset/<fullname>
 ```
- `enterprise.logo` is the default logo of Stalwart's web interface and login pages: a data URI, a base64-encoded image or an http(s) URL, at most 1 MiB. Domains and tenants can override it in the WebUI. Clearing a value later leaves the stored setting in place; change it in the WebUI.
 
 ### Administrator account
 
@@ -478,7 +537,7 @@ Secret lifecycle:
 
 ### Webmail
 
-Bulwark is off by default. Besides mail, calendars and contacts, it lets users manage Stalwart's masked email addresses under Settings > Security (Stalwart 1.1.1 or later, also in the open source edition). Set a browser-accessible JMAP URL. Explicit session and administrator secrets keep admin sessions and credentials stable across pod replacements; both are required by the chart for multiple replicas:
+Bulwark is off by default. Besides mail, calendars and contacts, it lets users manage Stalwart's masked email addresses under Settings > Password & sign-in (Stalwart 1.1.1 or later, also in the open source edition). Set a browser-accessible JMAP URL. Explicit session and administrator secrets keep admin sessions and credentials stable across pod replacements; both are required by the chart for multiple replicas:
 
 ```yaml
 webmail:
@@ -513,9 +572,11 @@ Without `jmapServerUrl`, Bulwark uses the internal management Service, which onl
 
 `webmail.oauth` adds Bulwark's own OAuth login, with its own client ID at the identity provider. Configure a secret for a confidential client; leave `existingSecret` and `clientSecret` empty for a public PKCE client. It is separate from Stalwart's `oidc` token validation and defaults its issuer to `oidc.issuerUrl`. Signing out also ends the session at the identity provider; set `oauth.endSession: false` when other apps share that session, `oauth.endSessionUrl` for providers without an `end_session_endpoint`, and `oauth.postLogoutRedirectUri` (registered at the provider) to return users to the login page. With `oauth.only`, `oauth.passwordFallback` keeps a password sign-in link for accounts outside single sign-on. `adminPassword` protects Bulwark's local admin dashboard, which is unrelated to Stalwart accounts.
 
-Stalwart 1.0.3 and later give an OAuth token access to Settings → Security (passwords, app passwords, API keys) and to the admin console only with Stalwart's own scopes, which Bulwark asks for only when configured. Set `webmail.oauth.extraScopes: "urn:stalwart:oauth:scope:full"` (or `urn:stalwart:oauth:scope:security urn:stalwart:oauth:scope:settings` without admin access), then allow them for Bulwark's client: in Stalwart, in the OAuthClient's `scopes` (only a superuser can allow `full`); with an external OpenID Connect provider, create the scopes there and assign them to the client. A scope the client may not use fails the sign-in with `invalid_scope`. Bulwark also adds the configured scopes to password sign-ins with two-factor authentication.
+Stalwart 1.0.3 and later give an OAuth token access to Settings > Password & sign-in (passwords, app passwords, API keys) and to the admin console only with Stalwart's own scopes, which Bulwark asks for only when configured. Set `webmail.oauth.extraScopes: "urn:stalwart:oauth:scope:full"` (or `urn:stalwart:oauth:scope:security urn:stalwart:oauth:scope:settings` without admin access), then allow them for Bulwark's client: in Stalwart, in the OAuthClient's `scopes` (only a superuser can allow `full`); with an external OpenID Connect provider, create the scopes there and assign them to the client. A scope the client may not use fails the sign-in with `invalid_scope`. Bulwark also adds the configured scopes to password sign-ins with two-factor authentication.
 
 `webmail.trustedProxyDepth` is the number of proxies in front of the pods that append `X-Forwarded-For`: 1 for an ingress controller or Gateway, 2 with a cloud load balancer in front of it. Sign-in limits and the audit log key on the client address it selects. `webmail.logFormat: json` suits log aggregation.
+
+Bulwark's sender check (warnings about unverified senders, sender logos, invitation trust) uses only the `Authentication-Results` header that Stalwart wrote when it received the message. If a filtering gateway in front of Stalwart writes the results instead, list its hostname in `webmail.extraEnv.TRUSTED_AUTHSERV_IDS` (comma-separated).
 
 In local mode, Bulwark keeps state in `/app/data`. Enable `webmail.persistence.enabled` to preserve admin changes and synced settings across pod replacements. The default is a 1Gi `ReadWriteOnce` volume with the `Recreate` strategy; `webmail.strategy` overrides it. `webmail.persistence.existingClaim` mounts an existing claim instead, such as a restored snapshot or a statically provisioned volume. **On upgrades, preserve the current PVC size** (`2Gi` for the previous default): Kubernetes cannot shrink it.
 
@@ -701,10 +762,12 @@ scripts/render-matrix.sh            # helm lint and render ci/*.yaml and the exa
 scripts/validate-manifests.sh       # kubeconform (Kubernetes 1.27 and 1.37, CRD schemas) and the Kyverno policies
 python3 tests/render.py             # template, NOTES.txt and helm test script unit tests
 python3 tests/test_reconcile.py     # reconciliation unit tests (no services required)
+python3 tests/test_webui_compat.py  # WebUI bundle compatibility rules
 python3 tests/test_gateway.py       # the administrator account's gateway, as a local process
-python3 tests/test_e2e_harness.py   # parts of the kind suite, without a cluster
-tests/e2e/run.sh                    # reconcile Job against Stalwart and a k3s API server (Docker)
+python3 tests/test_e2e_harness.py   # parts of the kind suites, without a cluster
+tests/e2e/run.sh                    # reconcile and WebUI Jobs against Stalwart and a k3s API server (Docker)
 tests/e2e/kind.sh                   # the chart in a kind cluster: hooks, restart, RBAC, helm test, a consumer that logs in
+tests/e2e/kind-webui.sh             # two replicas in kind: WebUI pinned, upgraded, recreated pod, rollback, restore
 yamllint -c .yamllint.yaml .
 scripts/generate-docs.sh --check    # README is current
 ```
@@ -808,7 +871,9 @@ Bitnami Common is vendored in `charts/` and updated by Renovate together with `C
 | enterprise.apiKey.secretKey | string | `"api-key"` | Key in existingSecret that holds the API key. |
 | enterprise.licenseKey.existingSecret | string | `""` |  |
 | enterprise.licenseKey.secretKey | string | `"license-key"` | Key in existingSecret that holds the license key. |
-| enterprise.logo | string | `""` | Default logo of Stalwart's web interface (Enterprise only): a data URI (data:image/svg+xml;base64,...), a base64-encoded image, or an http(s) URL, at most 1 MiB. Domains and tenants can override it in the WebUI. |
+| exchange.enabled | bool | null | true or false turns the Exchange protocols on or off; null leaves the switch as it is (off on a new server, or as set in the WebUI). |
+| exchange.maxDevices | int | null | ActiveSync devices an account may register, 1-1024. Null leaves Stalwart's value (16). |
+| exchange.maxHeartbeatSeconds | int | null | Longest time in seconds a client may wait for changes in one request (ActiveSync Ping, EWS streaming), 60-3540. Keep it below the read timeout of the Ingress or Gateway. Null leaves Stalwart's value (3540). |
 | existingSecret | string | `""` | Existing Secret containing environment variables; also accepts STALWART_RECOVERY_ADMIN. |
 | extraEnv | object | `{}` | Extra environment variables injected into the container, for non-sensitive settings. Overrides chart-generated values; extraEnvVars takes precedence. |
 | extraEnvVars | list | `[]` | Extra environment variables as Kubernetes `env` entries (for example `valueFrom.secretKeyRef`). Overrides extraEnv and chart-generated values. Names must be unique; list order is preserved. |
@@ -825,6 +890,7 @@ Bitnami Common is vendored in `charts/` and updated by Renovate together with `C
 | gatewayAPI.httpRoute.parentRefs | list | `[]` | Each reference names a Gateway; namespace and sectionName are optional. |
 | gatewayAPI.httpRoute.paths[0].type | string | `"PathPrefix"` |  |
 | gatewayAPI.httpRoute.paths[0].value | string | `"/"` |  |
+| gatewayAPI.httpRoute.timeouts | object | `{}` | HTTPRouteRule timeouts (`request`, `backendRequest`), e.g. `{request: "3660s"}` for Exchange ActiveSync, whose requests stay open up to Exchange's maxHeartbeat (59 minutes). Empty leaves the Gateway's default. |
 | gatewayAPI.tcpRouteApiVersion | string | `"gateway.networking.k8s.io/v1"` | Use v1alpha2 for older experimental-channel TCPRoute CRDs. |
 | gatewayAPI.tcpRoutes | object | `{}` | Keys refer to service.ports entries, with a Gateway TCP listener per mail port. tcpRoutes:   smtp:     parentRefs:       - name: mail-gateway         sectionName: smtp     annotations: {} |
 | global.defaultStorageClass | string | `""` | Default storage class when persistence.storageClass is unset. |
@@ -1161,10 +1227,20 @@ Bitnami Common is vendored in `charts/` and updated by Renovate together with `C
 | webmail.startupProbe.successThreshold | int | `1` |  |
 | webmail.startupProbe.timeoutSeconds | int | `5` |  |
 | webmail.strategy | object | `{}` | Deployment strategy. Empty uses Recreate with a ReadWriteOnce volume, which a new pod cannot attach while the old one holds it, and RollingUpdate otherwise. |
-| webmail.telemetry.enabled | bool | `true` |  |
+| webmail.telemetry.enabled | bool | null | true or false switches telemetry on or off and locks the switch on Bulwark's admin page; null leaves the choice to the admin page. false does not stop other outbound traffic. |
 | webmail.tolerations | list | `[]` |  |
 | webmail.topologySpreadConstraints | list | `[]` | Topology spread constraints for the webmail pods, e.g. across zones; podAntiAffinityPreset only covers nodes. |
 | webmail.trustedProxyDepth | int | `1` | Reverse proxies in front of the pods that append X-Forwarded-For: 1 for an ingress controller or Gateway alone, 2 with a cloud load balancer in front of it. Sign-in limits and the audit log use the client address this selects. |
+| webui.image.digest | string | pinned, see values.yaml | Multi-arch index digest of the tag. |
+| webui.image.pullPolicy | string | `"IfNotPresent"` |  |
+| webui.image.pullSecrets | list | `[]` |  |
+| webui.image.registry | string | `"ghcr.io"` |  |
+| webui.image.repository | string | `"s7n-systems/stalwart-webui"` |  |
+| webui.image.tag | string | pinned, see values.yaml | WebUI version; also the bundle's file name, so a new version switches every pod. |
+| webui.pinned | bool | `false` | Serves the WebUI from webui.image instead of letting Stalwart download it from GitHub (Stalwart's default). Needs provisioning credentials. Back at false, the WebUI Job gives back Stalwart's upstream URL if the chart pinned it before, and otherwise changes nothing. |
+| webui.resources.limits.memory | string | `"32Mi"` |  |
+| webui.resources.requests.cpu | string | `"10m"` |  |
+| webui.resources.requests.memory | string | `"16Mi"` |  |
 
 </details>
 
