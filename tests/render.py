@@ -182,10 +182,16 @@ class ChartChecks(unittest.TestCase):
         # Default backend: the management Service's plain HTTP listener, even without the mail Service.
         route = next(doc for doc in render({'service': {'enabled': False}, 'gatewayAPI': {'httpRoute': {'enabled': True, 'parentRefs': [{'name': 'web'}]}}}) if doc['kind'] == 'HTTPRoute')
         self.assertEqual(route['spec']['rules'][0]['backendRefs'], [{'name': 'stalwart-management', 'port': 8080}])
+        self.assertNotIn('timeouts', route['spec']['rules'][0])
+        # Timeouts for long-held requests such as Exchange ActiveSync Ping.
+        route = next(doc for doc in render({'gatewayAPI': {'httpRoute': {'enabled': True, 'parentRefs': [{'name': 'web'}], 'timeouts': {'request': '3660s'}}}}) if doc['kind'] == 'HTTPRoute')
+        self.assertEqual(route['spec']['rules'][0]['timeouts'], {'request': '3660s'})
         values['gatewayAPI']['tcpRouteApiVersion'] = 'gateway.networking.k8s.io/v1alpha2'
         self.assertEqual(next(doc for doc in render(values) if doc['kind'] == 'TCPRoute')['apiVersion'], 'gateway.networking.k8s.io/v1alpha2')
         for invalid in [
             {'gatewayAPI': {'httpRoute': {'enabled': True}}},
+            {'gatewayAPI': {'httpRoute': {'enabled': True, 'parentRefs': [{'name': 'web'}], 'timeouts': {'request': '1 hour'}}}},
+            {'gatewayAPI': {'httpRoute': {'enabled': True, 'parentRefs': [{'name': 'web'}], 'timeouts': {'idle': '60s'}}}},
             {'gatewayAPI': {'tcpRoutes': {'smtp': {'parentRefs': []}}}},
             {'gatewayAPI': {'tcpRoutes': {'unknown': {'parentRefs': [{'name': 'mail'}]}}}},
             {'service': {'enabled': False}, 'gatewayAPI': {'httpRoute': {'enabled': True, 'backend': 'mail', 'parentRefs': [{'name': 'web'}]}}},
@@ -566,7 +572,7 @@ class ChartChecks(unittest.TestCase):
         values = {'blobStore': {'backend': 's3', 's3': {'bucket': 'mail', 'existingSecret': 's3-credentials'}}, 'provisioning': {'existingSecret': 'admin-credentials'}}
         docs = render(values)
         planmap = next(doc for doc in docs if doc['kind'] == 'ConfigMap' and doc['metadata']['name'].endswith('-provisioning'))
-        plan = json.loads(planmap['data']['plan.ndjson'])
+        plan = json.loads(planmap['data']['plan.ndjson'].splitlines()[0])
         self.assertEqual(plan['@type'], 'update')
         self.assertEqual(plan['object'], 'BlobStore')
         self.assertEqual(plan['value']['region'], {'@type': 'EuCentral1'})
@@ -575,7 +581,7 @@ class ChartChecks(unittest.TestCase):
         self.assertIsNone(plan['value']['keyPrefix'])
         prefixed = {**values, 'blobStore': {'backend': 's3', 's3': {'bucket': 'mail', 'existingSecret': 's3-credentials', 'keyPrefix': 'mail/'}}}
         prefixed_map = next(doc for doc in render(prefixed) if doc['kind'] == 'ConfigMap' and doc['metadata']['name'].endswith('-provisioning'))
-        self.assertEqual(json.loads(prefixed_map['data']['plan.ndjson'])['value']['keyPrefix'], 'mail/')
+        self.assertEqual(json.loads(prefixed_map['data']['plan.ndjson'].splitlines()[0])['value']['keyPrefix'], 'mail/')
         job = next(doc for doc in docs if doc['kind'] == 'Job')
         self.assertEqual(job['metadata']['annotations']['helm.sh/hook'], 'post-install,post-upgrade')
         pod = job['spec']['template']
@@ -588,7 +594,7 @@ class ChartChecks(unittest.TestCase):
             self.assertEqual(next(env for env in server['env'] if env['name'] == name)['valueFrom']['secretKeyRef']['name'], 's3-credentials')
         values['blobStore']['s3'].update({'custom': {'url': 'https://minio.example.org', 'region': 'us-east-1'}})
         planmap = next(doc for doc in render(values) if doc['kind'] == 'ConfigMap' and doc['metadata']['name'].endswith('-provisioning'))
-        self.assertEqual(json.loads(planmap['data']['plan.ndjson'])['value']['region'], {'@type': 'Custom', 'url': 'https://minio.example.org', 'region': 'us-east-1'})
+        self.assertEqual(json.loads(planmap['data']['plan.ndjson'].splitlines()[0])['value']['region'], {'@type': 'Custom', 'url': 'https://minio.example.org', 'region': 'us-east-1'})
         for invalid in [
             {'blobStore': {'backend': 's3'}},
             {'blobStore': {'backend': 's3', 's3': {'bucket': 'mail', 'existingSecret': 's3'}}},
@@ -703,18 +709,15 @@ class ChartChecks(unittest.TestCase):
         render({'email': {'provision': True, 'encryptAtRest': True}}, succeeds=False)
 
     def test_blob_encryption_and_compression(self):
-        def reconcile_config(docs):
-            return json.loads(next(d for d in docs if d['kind'] == 'ConfigMap' and d['metadata']['name'] == 'stalwart-reconcile')['data']['config.json'])
         def env(docs):
             return {e['name']: e for e in workload(docs)['spec']['template']['spec']['containers'][0]['env'] or []}
 
         docs = render({'provisioning': {'existingSecret': 'admin'}, 'hostname': 'mail.example.org', 'domain': 'example.org'})
         self.assertFalse(any(line['object'] in ('SymmetricKey', 'Email', 'FileStorage') for line in plan_lines(docs)))
         self.assertNotIn('STALWART_BLOB_KEY', env(docs))
-        self.assertIsNone(reconcile_config(docs)['blobKey'])
 
-        # The key: its secret reaches Stalwart through the environment, never the plan. The
-        # reconcile Job sets blobEncryptionKey, which Stalwart (1.0.3 to 1.1.0) cannot take as a reference.
+        # The key: its secret reaches Stalwart through the environment, never the plan. Email and
+        # FileStorage refer to it by its creation id; false clears the setting.
         docs = render({'provisioning': {'existingSecret': 'admin'},
                        'encryption': {'blobKey': {'existingSecret': 'blob', 'cipher': 'chacha20Poly1305', 'fileStorage': False}}})
         lines = plan_lines(docs)
@@ -722,9 +725,20 @@ class ChartChecks(unittest.TestCase):
             '@type': 'upsert', 'object': 'SymmetricKey', 'matchOn': ['description'],
             'value': {'blob-key': {'description': 'Helm chart blob key', 'cipher': 'chacha20Poly1305',
                                    'key': {'@type': 'EnvironmentVariable', 'variableName': 'STALWART_BLOB_KEY'}}}}])
-        self.assertFalse(any(line['object'] in ('Email', 'FileStorage') for line in lines))
+        self.assertEqual([line for line in lines if line['object'] in ('Email', 'FileStorage')], [
+            {'@type': 'update', 'object': 'Email', 'value': {'blobEncryptionKey': '#blob-key'}},
+            {'@type': 'update', 'object': 'FileStorage', 'value': {'blobEncryptionKey': None}}])
+        # The reference must follow the key in the plan.
+        objects = [line['object'] for line in lines]
+        self.assertLess(objects.index('SymmetricKey'), objects.index('Email'))
         self.assertEqual(env(docs)['STALWART_BLOB_KEY']['valueFrom'], {'secretKeyRef': {'name': 'blob', 'key': 'key'}})
-        self.assertEqual(reconcile_config(docs)['blobKey'], {'description': 'Helm chart blob key', 'email': True, 'fileStorage': False})
+        self.assertNotIn('blobKey', json.loads(next(d for d in docs if d['kind'] == 'ConfigMap' and d['metadata']['name'] == 'stalwart-reconcile')['data']['config.json']))
+        # With compression, one update per object carries both settings.
+        docs = render({'provisioning': {'existingSecret': 'admin'}, 'blobStore': {'backend': 'existing', 'compression': 'lz4'},
+                       'encryption': {'blobKey': {'existingSecret': 'blob'}}})
+        self.assertEqual([line for line in plan_lines(docs) if line['object'] in ('Email', 'FileStorage')], [
+            {'@type': 'update', 'object': 'Email', 'value': {'compressionAlgorithm': 'lz4', 'blobEncryptionKey': '#blob-key'}},
+            {'@type': 'update', 'object': 'FileStorage', 'value': {'compressionAlgorithm': 'lz4', 'blobEncryptionKey': '#blob-key'}}])
         render({'encryption': {'blobKey': {'existingSecret': 'blob'}}}, succeeds=False)
         render({'provisioning': {'existingSecret': 'admin'}, 'encryption': {'blobKey': {'existingSecret': 'blob', 'cipher': 'aes128'}}}, succeeds=False)
 
@@ -815,6 +829,11 @@ class ChartChecks(unittest.TestCase):
         self.assertNotIn('SESSION_SECRET', env)
         self.assertNotIn('ADMIN_PASSWORD', env)
         self.assertNotIn('OAUTH_ENABLED', env)
+        # Telemetry is left to Bulwark's admin page unless the values decide it.
+        self.assertNotIn('BULWARK_TELEMETRY', env)
+        docs = render({'webmail': {'enabled': True, 'telemetry': {'enabled': True}}})
+        telemetry_env = {e['name']: e for e in next(doc for doc in docs if doc['kind'] == 'Deployment')['spec']['template']['spec']['containers'][0]['env']}
+        self.assertEqual(telemetry_env['BULWARK_TELEMETRY']['value'], 'on')
         self.assertEqual(container['livenessProbe']['httpGet'], {'path': '/api/health/live', 'port': 'http'})
         self.assertEqual(container['readinessProbe']['httpGet'], {'path': '/api/ready', 'port': 'http'})
         volumes = {v['name']: v for v in deployment['spec']['template']['spec']['volumes']}
@@ -1053,7 +1072,8 @@ class ChartChecks(unittest.TestCase):
         docs = render({'certificateReload': {'enabled': True}, 'provisioning': {'password': 'secret'}})
         managed = next(doc for doc in docs if doc['kind'] == 'Secret' and doc['metadata']['name'].endswith('-env'))
         self.assertEqual(managed['stringData']['provisioningPassword'], 'secret')
-        self.assertFalse(any(doc['kind'] == 'Job' for doc in docs))
+        # Only the WebUI Job, which checks that no WebUI pin of an earlier release is left.
+        self.assertEqual([doc['metadata']['name'] for doc in docs if doc['kind'] == 'Job'], ['stalwart-webui'])
 
     def test_http_routes_to_management(self):
         # The mail Service can drop its HTTP ports, or be disabled entirely.
@@ -1187,7 +1207,8 @@ class ChartChecks(unittest.TestCase):
         render({**provisioned, 'updateStrategy': {'type': 'OnDelete'}}, succeeds=False)
         render({**provisioned, 'updateStrategy': {'type': 'RollingUpdate', 'rollingUpdate': {'partition': 1}}}, succeeds=False)
         render({**provisioned, 'updateStrategy': {'type': 'RollingUpdate', 'rollingUpdate': {'partition': 0}}})
-        render({**admin, 'updateStrategy': {'type': 'OnDelete'}})  # nothing provisioned, no reconcile Job
+        # Nothing provisioned and the WebUI not pinned: no Job waits for a rollout.
+        render({**admin, 'updateStrategy': {'type': 'OnDelete'}})
 
         def accounts(*items, **extra):
             return {**admin, 'systemAccounts': {'accounts': list(items), **extra}}
@@ -1525,10 +1546,9 @@ class ChartChecks(unittest.TestCase):
 
         # The license key reaches Stalwart through the environment, never the plan.
         docs = render({'provisioning': {'existingSecret': 'admin'},
-                       'enterprise': {'licenseKey': {'existingSecret': 'license'}, 'logo': 'data:image/svg+xml;base64,PHN2Zy8+'}})
+                       'enterprise': {'licenseKey': {'existingSecret': 'license'}}})
         self.assertEqual(enterprise(docs), [{'@type': 'update', 'object': 'Enterprise', 'value': {
-            'licenseKey': {'@type': 'EnvironmentVariable', 'variableName': 'STALWART_LICENSE_KEY'},
-            'logo': 'data:image/svg+xml;base64,PHN2Zy8+'}}])
+            'licenseKey': {'@type': 'EnvironmentVariable', 'variableName': 'STALWART_LICENSE_KEY'}}}])
         self.assertEqual(env(docs)['STALWART_LICENSE_KEY']['valueFrom'], {'secretKeyRef': {'name': 'license', 'key': 'license-key'}})
         # With the API key only, the license that Stalwart renews and stores is left alone.
         docs = render({'provisioning': {'existingSecret': 'admin'}, 'enterprise': {'apiKey': {'existingSecret': 'ent', 'secretKey': 'key'}}})
@@ -1537,11 +1557,125 @@ class ChartChecks(unittest.TestCase):
         self.assertEqual(env(docs)['STALWART_ENTERPRISE_API_KEY']['valueFrom'], {'secretKeyRef': {'name': 'ent', 'key': 'key'}})
         self.assertNotIn('STALWART_LICENSE_KEY', env(docs))
 
-        error = render({'enterprise': {'logo': 'https://example.org/logo.svg'}}, succeeds=False)
+        error = render({'enterprise': {'apiKey': {'existingSecret': 'ent'}}}, succeeds=False)
         self.assertIn('provisioning.existingSecret or provisioning.password is required', error)
         error = render({'provisioning': {'existingSecret': 'admin'},
                         'enterprise': {'apiKey': {'existingSecret': 'ent'}, 'licenseKey': {'existingSecret': 'license'}}}, succeeds=False)
         self.assertIn('enterprise.apiKey and enterprise.licenseKey are exclusive', error)
+
+    def test_webui(self):
+        def pod(docs):
+            return workload(docs)['spec']['template']['spec']
+
+        def job(docs, name):
+            return next((d for d in docs if d['kind'] == 'Job' and d['metadata']['name'] == name), None)
+
+        def reconcile_config(docs):
+            cm = next(d for d in docs if d['kind'] == 'ConfigMap' and d['metadata']['name'] == 'stalwart-reconcile')
+            return json.loads(cm['data']['config.json'])
+
+        admin = {'provisioning': {'existingSecret': 'admin'}}
+        # Without credentials nothing can talk to Stalwart: no init container, no Jobs.
+        docs = render()
+        self.assertNotIn('initContainers', pod(docs))
+        self.assertFalse([d for d in docs if d['kind'] == 'Job'])
+
+        # Default (not pinned), with credentials: no bundle in the pods, and a WebUI Job that only
+        # gives back Stalwart's upstream URL if the chart pinned it before.
+        docs = render(admin)
+        self.assertNotIn('initContainers', pod(docs))
+        self.assertEqual(reconcile_config(docs)['webui']['mode'], 'restore')
+        restore = job(docs, 'stalwart-webui')
+        self.assertNotIn('initContainers', restore['spec']['template']['spec'])
+        # It awaits no rollout, so any update strategy is fine.
+        render({**admin, 'updateStrategy': {'type': 'OnDelete'}})
+
+        # Pinned: the bundle in the pod, and the WebUI Job, not the provisioning plan, switches
+        # the URL; nothing else is provisioned, so no provisioning or main reconcile Job.
+        admin = {**admin, 'webui': {'pinned': True}}
+        docs = render(admin)
+        self.assertEqual([line for line in plan_lines(docs) if line['object'] == 'Application'], [])
+        self.assertIsNone(job(docs, 'stalwart-provisioning'))
+        self.assertIsNone(job(docs, 'stalwart-reconcile'))
+        webui = job(docs, 'stalwart-webui')
+        self.assertEqual(webui['metadata']['annotations']['helm.sh/hook'], 'post-install,post-upgrade,post-rollback')
+        self.assertEqual(webui['metadata']['annotations']['helm.sh/hook-weight'], '20')
+        self.assertEqual(webui['spec']['template']['spec']['containers'][0]['command'], ['python3', '-I', '/config/reconcile.py', 'webui'])
+        init = pod(docs)['initContainers'][0]
+        self.assertEqual(init['name'], 'webui')
+        self.assertEqual(init['command'], ['cp', '/webui/webui.zip', '/opt/stalwart/webui/webui-2.2.0.zip'])
+        self.assertTrue(init['securityContext']['readOnlyRootFilesystem'])
+        self.assertIn({'name': 'webui', 'mountPath': '/opt/stalwart/webui', 'readOnly': True}, pod(docs)['containers'][0]['volumeMounts'])
+        self.assertIn({'name': 'webui', 'emptyDir': {'sizeLimit': '16Mi'}}, pod(docs)['volumes'])
+        config = reconcile_config(docs)
+        # The Job waits for exactly the image the template carries.
+        self.assertEqual(config['webui'], {'mode': 'pin', 'resourceUrl': 'file:///opt/stalwart/webui/webui-2.2.0.zip', 'image': init['image'],
+                                           'bundle': '/bundle/webui.zip', 'podName': 'stalwart-{ordinal}',
+                                           'replicaUrl': 'http://stalwart-{ordinal}.stalwart-headless.mail.svc:8080'})
+        # The Job gets the same bundle to check what each pod serves.
+        bundle = webui['spec']['template']['spec']['initContainers'][0]
+        self.assertEqual((bundle['image'], bundle['command']), (init['image'], ['cp', '/webui/webui.zip', '/bundle/webui.zip']))
+        self.assertIn({'name': 'bundle', 'mountPath': '/bundle', 'readOnly': True}, webui['spec']['template']['spec']['containers'][0]['volumeMounts'])
+        self.assertEqual(config['statefulset'], {'namespace': 'mail', 'name': 'stalwart', 'timeoutSeconds': 600})
+        # No settings: the reconcile Job's restart stays off, so the WebUI alone restarts nothing.
+        self.assertIsNone(config['restart'])
+        # Every pod must get the new bundle before the URL names it: strategies that never
+        # finish a rollout are refused while pinned, and allowed when the chart leaves the WebUI.
+        render({**admin, 'updateStrategy': {'type': 'OnDelete'}}, succeeds=False)
+        render({**admin, 'updateStrategy': {'type': 'RollingUpdate', 'rollingUpdate': {'partition': 1}}}, succeeds=False)
+        render({**admin, 'webui': {'pinned': False}, 'updateStrategy': {'type': 'OnDelete'}})
+        # A new version is a new file name, which makes Stalwart drop its cached bundle.
+        config = reconcile_config(render({**admin, 'webui': {'pinned': True, 'image': {'tag': '2.2.0'}}}))
+        self.assertEqual(config['webui']['resourceUrl'], 'file:///opt/stalwart/webui/webui-2.2.0.zip')
+        # extraInitContainers follow the chart's.
+        docs = render({**admin, 'extraInitContainers': [{'name': 'mine', 'image': 'busybox'}]})
+        self.assertEqual([c['name'] for c in pod(docs)['initContainers']], ['webui', 'mine'])
+        # With other settings both Jobs run, the WebUI Job last.
+        docs = render({**admin, 'hostname': 'mail.example.org', 'domain': 'example.org'})
+        self.assertIsNotNone(job(docs, 'stalwart-reconcile'))
+        self.assertIsNotNone(reconcile_config(docs)['restart'])
+        self.assertLess(int(job(docs, 'stalwart-reconcile')['metadata']['annotations']['helm.sh/hook-weight']),
+                        int(job(docs, 'stalwart-webui')['metadata']['annotations']['helm.sh/hook-weight']))
+
+        # Pinned without credentials: nothing can switch the URL, so nothing is mounted either.
+        docs = render({'webui': {'pinned': True}})
+        self.assertNotIn('initContainers', pod(docs))
+        self.assertFalse([d for d in docs if d['kind'] == 'Job'])
+        render({**admin, 'webui': {'pinned': None}}, succeeds=False)
+        render({**admin, 'webui': {'pinned': 'yes'}}, succeeds=False)
+        render({**admin, 'webui': {'enabled': True}}, succeeds=False)
+        render({**admin, 'webui': {'pinned': True, 'image': {'tag': '../x'}}}, succeeds=False)
+
+    def test_webui_image_published(self):
+        # The image is pinned like the others: fill the digest once
+        # ghcr.io/s7n-systems/stalwart-webui:<tag> is published (crane digest ...).
+        values = yaml.safe_load((ROOT / 'values.yaml').read_text())
+        self.assertRegex(values['webui']['image']['digest'], r'^sha256:[a-f0-9]{64}$',
+                         'webui.image.digest is empty: publish the stalwart-webui image, then pin its digest in values.yaml and Chart.yaml')
+
+    def test_exchange(self):
+        def exchange(docs):
+            return [line for line in plan_lines(docs) if line['object'] == 'Exchange']
+
+        admin = {'provisioning': {'existingSecret': 'admin'}}
+        # Null by default: the switch stays as set in the WebUI, and no Job is needed for it.
+        self.assertEqual(exchange(render(admin)), [])
+        self.assertFalse([d for d in render() if d['kind'] == 'Job'])
+        self.assertEqual(exchange(render({**admin, 'exchange': {'enabled': True}})),
+                         [{'@type': 'update', 'object': 'Exchange', 'value': {'enable': True}}])
+        # false is written too, so turning it off in values turns it off in Stalwart.
+        self.assertEqual(exchange(render({**admin, 'exchange': {'enabled': False}})),
+                         [{'@type': 'update', 'object': 'Exchange', 'value': {'enable': False}}])
+        # maxHeartbeat is a Duration in milliseconds.
+        self.assertEqual(exchange(render({**admin, 'exchange': {'enabled': True, 'maxHeartbeatSeconds': 540, 'maxDevices': 4}})),
+                         [{'@type': 'update', 'object': 'Exchange', 'value': {'enable': True, 'maxHeartbeat': 540000, 'maxDevices': 4}}])
+        # A settings change: the reconcile Job restarts Stalwart when it changes.
+        self.assertNotEqual(render({**admin, 'exchange': {'enabled': True}}), render({**admin, 'exchange': {'enabled': False}}))
+        error = render({'exchange': {'enabled': True}}, succeeds=False)
+        self.assertIn('provisioning.existingSecret or provisioning.password is required', error)
+        for invalid in ({'enabled': 'yes'}, {'maxHeartbeatSeconds': 30}, {'maxHeartbeatSeconds': 3600}, {'maxDevices': 0}, {'activeSync': True}):
+            with self.subTest(exchange=invalid):
+                render({**admin, 'exchange': invalid}, succeeds=False)
 
 
 
@@ -1653,7 +1787,7 @@ class ExtrasChecks(unittest.TestCase):
         chart = yaml.safe_load((ROOT / 'Chart.yaml').read_text())
         listed = sorted(entry['image'] for entry in yaml.safe_load(chart['annotations']['artifacthub.io/images']))
         values = yaml.safe_load((ROOT / 'values.yaml').read_text())
-        roots = [values['image'], values['provisioning']['image'], values['provisioning']['reconcile']['image'], values['webmail']['image']]
+        roots = [values['image'], values['provisioning']['image'], values['provisioning']['reconcile']['image'], values['webui']['image'], values['webmail']['image']]
         self.assertEqual(listed, sorted(f"{r['registry']}/{r['repository']}:{r['tag']}@{r['digest']}" for r in roots))
         self.assertEqual(chart['appVersion'], values['image']['tag'])
         for key in ('artifacthub.io/changes', 'artifacthub.io/links'):
@@ -1815,7 +1949,10 @@ class FollowUpChecks(unittest.TestCase):
         self.assertIn('Stalwart v', notes)
         self.assertIn('port-forward svc/stalwart-management 8080:8080', notes)
         self.assertIn('helm test stalwart --namespace mail', notes)
+        # Not pinned (the default) needs no warning; pinned without credentials gets one.
         self.assertNotIn('WARNING', notes)
+        self.assertIn('webui.pinned needs provisioning credentials', render_notes({'webui': {'pinned': True}}))
+        self.assertNotIn('WARNING', render_notes({'adminAccount': {'enabled': True, 'domain': 'example.org'}}))
         notes = render_notes({'recoveryMode': {'enabled': True}, 'recoveryAdmin': {'enabled': True, 'password': 'x'}})
         self.assertIn('RECOVERY MODE', notes)
         self.assertNotIn('Mail ports', notes)

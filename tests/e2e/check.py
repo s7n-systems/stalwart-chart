@@ -7,13 +7,16 @@ admin:test-admin), SMTP AUTH on 127.0.0.1:2525. The API server runs controllers 
 so the stand-in StatefulSet has zero replicas.
 """
 import base64
+import hashlib
 import json
 import os
+import re
 import smtplib
 import subprocess
 import sys
 import time
 import urllib.request
+import zipfile
 
 import yaml
 
@@ -123,8 +126,8 @@ def deploy(accounts, smtp_check=True, extra=None):
     return config
 
 
-def run_job(config, job_uid="job-1"):
-    with open(os.path.join(WORK, "config.json"), "w") as f:
+def run_job(config, job_uid="job-1", args=()):
+    with open(os.path.join(WORK, "job-config.json"), "w") as f:
         json.dump(config, f)
     token = kubectl("-n", "mail", "create", "token", "stalwart-reconcile", "--duration", "10m").strip()
     with open(os.path.join(WORK, "token"), "w") as f:
@@ -133,10 +136,10 @@ def run_job(config, job_uid="job-1"):
     cluster = kubeconfig["clusters"][0]["cluster"]
     with open(os.path.join(WORK, "ca.crt"), "wb") as f:
         f.write(base64.b64decode(cluster["certificate-authority-data"]))
-    env = {**os.environ, "CONFIG_FILE": os.path.join(WORK, "config.json"), "KUBERNETES_API": cluster["server"],
+    env = {**os.environ, "CONFIG_FILE": os.path.join(WORK, "job-config.json"), "KUBERNETES_API": cluster["server"],
            "KUBERNETES_TOKEN_FILE": os.path.join(WORK, "token"), "KUBERNETES_CA_FILE": os.path.join(WORK, "ca.crt"),
            "STALWART_USER": "admin", "STALWART_PASSWORD": "test-admin", "JOB_UID": job_uid}
-    result = subprocess.run([sys.executable, "-I", SCRIPT], env=env, capture_output=True, text=True, timeout=300)
+    result = subprocess.run([sys.executable, "-I", SCRIPT, *args], env=env, capture_output=True, text=True, timeout=300)
     LAST_OUTPUT[0] = result.stdout + result.stderr
     for line in (result.stdout + result.stderr).strip().splitlines():
         print(f"       | {line}")
@@ -337,6 +340,135 @@ config_bot = deploy([bot], smtp_check=False)
 check("job succeeds", run_job(config_bot) == 0)
 data6, _ = secret("precreated", namespace="apps")
 check("password added, other keys kept", data6.get("unrelated") == "keep-me" and smtp_login("bot@example.org", data6.get("password", "")), data6.keys())
+
+print("-- WebUI: pin, upgrade, rollback and restore, served by Stalwart's own loader")
+# The stand-in StatefulSet has no pods, so the Job's own per-pod check has nothing to fetch;
+# these checks fetch what Stalwart serves instead.
+ENTRY = re.compile(r"assets/index-[A-Za-z0-9_-]+\.js")
+UPSTREAM = "https://github.com/stalwartlabs/webui/releases/download/v2/webui.zip"
+
+
+def serves(version):
+    """True when /admin and /account both serve the bundle of version."""
+    with zipfile.ZipFile(os.path.join(WORK, "webui", f"webui-{version}.zip")) as bundle:
+        wanted = set(ENTRY.findall(bundle.read("index.html").decode()))
+    for prefix in ("/admin/", "/account/"):
+        try:
+            page = urllib.request.urlopen(f"http://127.0.0.1:8080{prefix}", timeout=10).read().decode()
+        except OSError:
+            return False
+        if not wanted or not wanted <= set(ENTRY.findall(page)):
+            return False
+    return True
+
+
+def webui_url():
+    apps = [a for a in jmap("x:Application/get", {})["list"] if a.get("description") == "Stalwart Web Interface"]
+    return apps[0]["resourceUrl"] if len(apps) == 1 else str(apps)
+
+
+def webui_config(tag, pinned=True):
+    # A digest per tag: with a digest the image is repository@digest, so the values.yaml pin
+    # would make every tag the same image.
+    image = {"tag": tag, "digest": "sha256:" + hashlib.sha256(tag.encode()).hexdigest()}
+    docs = render({**BASE, "webui": {"pinned": pinned, "image": image}})
+    for doc in docs:
+        if doc["kind"] in ("ServiceAccount", "Role", "RoleBinding"):
+            kubectl("apply", "-f", "-", stdin=yaml.safe_dump(doc))
+    configmap = next(d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "stalwart-reconcile")
+    config = json.loads(configmap["data"]["config.json"])
+    config["stalwartUrl"] = "http://127.0.0.1:8080"
+    config["statefulset"]["timeoutSeconds"] = 15
+    if pinned:
+        config["webui"]["bundle"] = os.path.join(WORK, "webui", f"webui-{tag}.zip")
+    return config
+
+
+def fetch(path):
+    """(status, content type, body) of a path on Stalwart's HTTP listener."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:8080{path}", timeout=10) as resp:
+            return resp.status, resp.headers.get("content-type", ""), resp.read().decode(errors="replace")
+    except urllib.error.HTTPError as e:
+        return e.code, "", ""
+    except OSError:
+        return 0, "", ""
+
+
+def set_template(image):
+    """The StatefulSet's template with this WebUI init image, rolled out (no pods to wait for)."""
+    kubectl("-n", "mail", "patch", "statefulset", "stalwart", "--type", "merge", "-p",
+            json.dumps({"spec": {"template": {"spec": {"initContainers": [{"name": "webui", "image": image}]}}}}))
+    for _ in range(30):
+        raw = json.loads(kubectl("-n", "mail", "get", "statefulset", "stalwart", "-o", "json"))
+        status = raw.get("status", {})
+        if status.get("observedGeneration") == raw["metadata"]["generation"] and status.get("currentRevision") == status.get("updateRevision"):
+            return
+        time.sleep(1)
+    raise RuntimeError("stand-in StatefulSet did not roll out")
+
+
+def wait_ready():
+    for _ in range(60):
+        try:
+            if urllib.request.urlopen("http://127.0.0.1:8080/healthz/ready", timeout=5).status == 200:
+                return
+        except OSError:
+            pass
+        time.sleep(1)
+
+
+old_config, new_config = webui_config("2.1.3"), webui_config("2.2.0")
+set_template(old_config["webui"]["image"])
+check("pin 2.1.3: job succeeds", run_job(old_config, args=["webui"]) == 0, LAST_OUTPUT[0])
+check("pin 2.1.3: URL names the 2.1.3 file", webui_url() == "file:///opt/stalwart/webui/webui-2.1.3.zip", webui_url())
+check("pin 2.1.3: /admin and /account serve 2.1.3", serves("2.1.3"))
+
+check("upgrade before the rollout: job refuses", run_job(new_config, args=["webui"]) != 0)
+check("upgrade before the rollout: URL and bundle unchanged", webui_url().endswith("webui-2.1.3.zip") and serves("2.1.3"), webui_url())
+
+set_template(new_config["webui"]["image"])
+check("upgrade after the rollout: job succeeds", run_job(new_config, args=["webui"]) == 0, LAST_OUTPUT[0])
+check("upgrade: /admin and /account serve 2.2.0 at once", serves("2.2.0") and webui_url().endswith("webui-2.2.0.zip"), webui_url())
+check("unchanged rerun: nothing written", run_job(new_config, args=["webui"]) == 0 and "every pod serves" in LAST_OUTPUT[0], LAST_OUTPUT[0])
+
+set_template(old_config["webui"]["image"])
+check("rollback: job succeeds", run_job(old_config, args=["webui"]) == 0, LAST_OUTPUT[0])
+check("rollback: /admin and /account serve 2.1.3 again", serves("2.1.3") and webui_url().endswith("webui-2.1.3.zip"), webui_url())
+
+subprocess.run(["docker", "restart", "sa-test-stalwart"], check=True, capture_output=True)
+wait_ready()
+check("restart: Stalwart still serves the pinned 2.1.3", serves("2.1.3"))
+
+def serves_upstream():
+    """True when /admin serves a bundle other than the pinned 2.1.3 (upstream v2 is newer)."""
+    try:
+        page = urllib.request.urlopen("http://127.0.0.1:8080/admin/", timeout=10).read().decode()
+    except OSError:
+        return False
+    return bool(ENTRY.findall(page)) and not serves("2.1.3")
+
+
+check("restore (pinned false): job succeeds", run_job(webui_config("2.1.3", pinned=False), args=["webui"]) == 0, LAST_OUTPUT[0])
+check("restore: Stalwart's upstream URL is back", webui_url() == UPSTREAM, webui_url())
+# The fragment on the intermediate URL is not sent: UpdateApps fetched the upstream bundle.
+check("restore: the upstream bundle is served at once", serves_upstream())
+subprocess.run(["docker", "restart", "sa-test-stalwart"], check=True, capture_output=True)
+wait_ready()
+check("restore, restart: the upstream bundle is served", serves_upstream())
+
+# A restore that wrote its URL, then died before UpdateApps: the pods still serve the pin.
+app_id = next(a["id"] for a in jmap("x:Application/get", {})["list"] if a.get("description") == "Stalwart Web Interface")
+check("re-pin 2.1.3 for the interrupted restore", run_job(old_config, args=["webui"]) == 0 and serves("2.1.3"), LAST_OUTPUT[0])
+jmap("x:Application/set", {"update": {app_id: {"resourceUrl": UPSTREAM + "#restoring"}}})
+check("interrupted restore: the pinned bundle is still served", serves("2.1.3"))
+check("interrupted restore: the retry succeeds", run_job(webui_config("2.1.3", pinned=False), args=["webui"]) == 0
+      and "resumed" in LAST_OUTPUT[0], LAST_OUTPUT[0])
+check("interrupted restore: upstream URL and bundle", webui_url() == UPSTREAM and serves_upstream(), webui_url())
+jmap("x:Application/set", {"update": {app_id: {"resourceUrl": "https://mirror.example.invalid/webui.zip"}}})
+check("restore leaves a URL set outside the chart", run_job(webui_config("2.1.3", pinned=False), args=["webui"]) == 0
+      and webui_url() == "https://mirror.example.invalid/webui.zip", webui_url())
+jmap("x:Application/set", {"update": {app_id: {"resourceUrl": UPSTREAM}}})
 
 print()
 if failures:

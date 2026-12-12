@@ -17,6 +17,7 @@ start_stalwart() { # start_stalwart DIR IMAGE CLI_IMAGE: Stalwart on an empty da
   docker rm -f sa-test-stalwart >/dev/null 2>&1 || true
   printf '{"@type":"RocksDb","path":"/var/lib/stalwart"}\n' > "$1/config.json"
   docker run -d --name sa-test-stalwart --network host -v "$1/config.json:/etc/stalwart/config.json:ro" \
+    -v "$1/webui:/opt/stalwart/webui:ro" \
     -e STALWART_RECOVERY_ADMIN=admin:test-admin "$2" --config /etc/stalwart/config.json >/dev/null
   for _ in $(seq 1 60); do [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/healthz/ready)" = 200 ] && break; sleep 1; done
   cat > "$1/listener.ndjson" <<'EOF'
@@ -60,6 +61,18 @@ PY
 }
 stalwart_image=$(image image)
 cli_image=$(image provisioning image)
+
+echo "== two WebUI bundles, as the init container would copy them"
+# Two releases, so the WebUI checks can switch between them; verified against their checksums.
+mkdir -p "$work/webui"
+while read -r version sha256; do
+  curl -sfL -o "$work/webui/webui-$version.zip" "https://github.com/stalwartlabs/webui/releases/download/v$version/webui.zip"
+  echo "$sha256  $work/webui/webui-$version.zip" | sha256sum -c --quiet
+done <<'BUNDLES'
+2.1.3 e2ec83efb347632a8309fbba5e399a9fd6837f233c699f7e7cd2e09300cdc574
+2.2.0 444ca1edf67ac984ac207d52457bcb84c7f1746e9871058e1a71771aa01ce010
+BUNDLES
+chmod -R a+rX "$work/webui"
 
 echo "== the Kubernetes API"
 docker rm -f sa-test-k3s >/dev/null 2>&1 || true

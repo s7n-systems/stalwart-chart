@@ -17,7 +17,7 @@ concurrency:
 
 env:
   # renovate: datasource=github-releases depName=helm/helm
-  HELM_VERSION: "v4.3.2"
+  HELM_VERSION: "v4.3.3"
 
 jobs:
   lint:
@@ -51,6 +51,7 @@ jobs:
           python3 tests/render.py
           python3 tests/test_reconcile.py
           python3 tests/test_gateway.py
+          python3 tests/test_webui_compat.py
           python3 tests/test_e2e_harness.py
 
   docs:
@@ -63,6 +64,23 @@ jobs:
           persist-credentials: false
       - name: "Regenerate README.md with helm-docs and require no changes"
         run: "scripts/generate-docs.sh --check"
+
+  webui-signature:
+    name: "WebUI image signature and compatibility"
+    runs-on: "ubuntu-latest"
+    timeout-minutes: 10
+    env:
+      # renovate: datasource=github-releases depName=sigstore/cosign
+      COSIGN_VERSION: "v3.1.6"
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: "sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab" # v4.1.4
+        with:
+          cosign-release: "${{ env.COSIGN_VERSION }}"
+      - name: "Verify the pinned digest's signature and that its bundle loads on the chart's Stalwart"
+        run: "scripts/verify-webui-image.sh"
 
   policy:
     name: "Manifest schema and policy checks"

@@ -22,11 +22,6 @@ optimistic concurrency, serializes runs of different Jobs; a run that finds noth
 leaves the Secret untouched. Applications that read the Secret pick up a new password when
 they restart.
 
-Blob encryption key: Stalwart (1.0.3 to 1.1.0) does not resolve plan references in Email and
-FileStorage.blobEncryptionKey, so the provisioning Job only creates the SymmetricKey, and this
-Job points both settings at it by its id (encryption.blobKey.email / fileStorage), or clears a
-setting that points at it when disabled. A change restarts Stalwart, which loads keys at startup.
-
 Administrator account (adminAccount, `reconcile.py bootstrap`, a Job before the provisioning
 Job): the Jobs log in with an app password of a Stalwart account with the Admin role, accepted
 only from 127.0.0.1 and ::1, so only through the gateway in the Stalwart pod. Nothing is done
@@ -36,15 +31,33 @@ restarts Stalwart, creates the account and its app password with it, removes the
 administrator again and restarts once more. The regular run then publishes further app
 passwords of the account (adminAccount.clients), like those of the system accounts.
 
+WebUI (webui.pinned, `reconcile.py webui`, a Job after this one that also runs on rollback):
+Stalwart keeps one WebUI resourceUrl for the whole cluster, and every pod must be able to read
+the file it names when it loads the bundle. Pinned, the Job waits until the StatefulSet's
+template carries this release's WebUI init image and that template has rolled out to every
+ready replica, and only then points the WebUI application at the bundle's versioned file name
+and runs UpdateApps (a new URL alone only drops Stalwart's stored bundle). Stalwart reports
+success even when a pod cannot read the file, so the Job then checks each pod's /admin and
+/account for the assets of the bundle it got from the same image. A template with another image
+(a later upgrade or rollback is under way) is never written for. Not pinned, it sets Stalwart's
+upstream URL again, but only over the chart's own file:// URL, and otherwise changes nothing.
+The pods no longer mount the bundle then; Stalwart keeps serving the copy it stored. Stalwart
+reports UpdateApps as done even when it could not download the upstream bundle, so the Job
+downloads it too and waits until every pod serves its assets. Until then the URL carries a
+fragment, which HTTP clients do not send: a retry finds the restore unfinished and runs
+UpdateApps again. Restoring is the only step that reaches GitHub, as Stalwart's own default does.
+
 Errors fail the run, which the Job retries; every step can resume. Standard library only.
 Configuration: the JSON file in $CONFIG_FILE; the Stalwart administrator in $STALWART_USER /
 $STALWART_PASSWORD (not used by the bootstrap); the Kubernetes API through the projected service
 account token.
 """
 import base64
+import io
 import ipaddress
 import json
 import os
+import re
 import secrets
 import smtplib
 import ssl
@@ -52,6 +65,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zipfile
 
 PREFIX = "stalwart.s7n.systems/"
 SETTINGS = PREFIX + "settings"
@@ -261,51 +275,22 @@ def smtp_check(check, address, password, attempts=3, wait=3):
 
 # --- Restart ------------------------------------------------------------------------------
 
-def blob_key(config, stalwart):
-    """Points Email and FileStorage at the chart's SymmetricKey. Returns True when it changed
-    a setting."""
-    wanted = config.get("blobKey")
-    if not wanted:
-        return False
-    keys = stalwart.call("x:SymmetricKey/get", {}).get("list", [])
-    key_id = next((k["id"] for k in keys if k.get("description") == wanted["description"]), None)
-    if key_id is None:
-        raise Failure(f"SymmetricKey \"{wanted['description']}\" not found; the provisioning Job creates it")
-    changed = False
-    for obj, enabled in (("Email", wanted["email"]), ("FileStorage", wanted["fileStorage"])):
-        found = stalwart.call(f"x:{obj}/get", {"ids": ["singleton"], "properties": ["blobEncryptionKey"]}).get("list", [])
-        current = found[0].get("blobEncryptionKey") if found else None
-        # Disabled: clear only our own key, never one configured outside the chart.
-        target = key_id if enabled else (None if current == key_id else current)
-        if current == target:
-            continue
-        result = stalwart.call(f"x:{obj}/set", {"update": {"singleton": {"blobEncryptionKey": target}}})
-        if "singleton" not in result.get("updated", {}):
-            error = result.get("notUpdated", {}).get("singleton", {})
-            raise Failure(f"{obj}.blobEncryptionKey: {error.get('type')} {error.get('description', '')}")
-        log("blob-key", f"{obj}: " + (f"new blobs encrypted with key {key_id}" if target else "new blobs no longer encrypted"))
-        changed = True
-    return changed
-
-
-def restart(config, kube, stalwart, force=False):
-    """Rolls the StatefulSet when the pods may not run the current settings plan, or when force
-    is set, waits until it is ready, then records the plan in Stalwart's database."""
+def restart(config, kube, stalwart):
+    """Rolls the StatefulSet when the pods may not run the current settings plan, waits until it
+    is ready, then records the plan in Stalwart's database."""
     r, wanted = config["restart"], config["restart"]["settingsHash"]
     statefulset = kube.get_statefulset(r["namespace"], r["statefulset"])
     applied = statefulset["spec"]["template"]["metadata"].get("annotations", {}).get(SETTINGS, "")
     role_id, state, stamp = stalwart.settings_marker(config["release"])
     marked = (stamp or "").split("@")[0] == wanted
-    if state == "done" and marked and applied.split("@")[0] == wanted and not force:
+    if state == "done" and marked and applied.split("@")[0] == wanted:
         log("restart", "settings unchanged, no restart")
         return
     if state == "pending" and marked:
         # An earlier run patched (or was about to patch) this stamp: resume, do not roll again.
         log("restart", f"resuming the rollout {stamp} of an earlier run")
     else:
-        if force:
-            reason = "blob encryption key setting changed"
-        elif applied.split("@")[0] != wanted:
+        if applied.split("@")[0] != wanted:
             reason = "settings changed"
         else:
             reason = "settings not yet loaded from Stalwart's database (reset?)"
@@ -318,6 +303,188 @@ def restart(config, kube, stalwart, force=False):
     wait_rollout(config, kube)
     stalwart.set_settings_marker(config["release"], role_id, "done", stamp)
     log("restart", "settings applied")
+
+
+# --- WebUI --------------------------------------------------------------------------------
+
+WEBUI_DESCRIPTION = "Stalwart Web Interface"
+WEBUI_FILE_PREFIX = "file:///opt/stalwart/webui/"
+# Stalwart's own default (crates/common/src/manager/defaults.rs).
+WEBUI_UPSTREAM_URL = "https://github.com/stalwartlabs/webui/releases/download/v2/webui.zip"
+# The upstream URL while a restore has not yet run UpdateApps. Not sent: same download.
+WEBUI_RESTORING_URL = WEBUI_UPSTREAM_URL + "#restoring"
+WEBUI_PREFIXES = {"/admin": True, "/account": True}
+
+
+def webui_init_image(statefulset):
+    """The image of the StatefulSet template's webui init container, or None."""
+    containers = statefulset.get("spec", {}).get("template", {}).get("spec", {}).get("initContainers") or []
+    return next((c.get("image") for c in containers if c.get("name") == "webui"), None)
+
+
+def chart_url(url):
+    """True for a URL only the chart sets: its file:// bundle, or the marker of an unfinished
+    restore (so a renamed application is found again on a retry)."""
+    return (url or "").startswith(WEBUI_FILE_PREFIX) or url == WEBUI_RESTORING_URL
+
+
+def webui_application(stalwart, pinning):
+    """The WebUI application. Pinning: Stalwart's default one, or one carrying a URL of the chart.
+    Restoring: only one carrying a URL of the chart, so that a server the chart never pinned is
+    left alone whatever applications it has."""
+    found = [a for a in stalwart.call("x:Application/get", {}).get("list", [])
+             if chart_url(a.get("resourceUrl")) or (pinning and a.get("description") == WEBUI_DESCRIPTION)]
+    if len(found) > 1:
+        raise Failure(f"{len(found)} applications look like the WebUI ({', '.join(a['id'] for a in found)}); keep one")
+    return found[0] if found else None
+
+
+def set_application(stalwart, app_id, value):
+    if app_id:
+        result = stalwart.call("x:Application/set", {"update": {app_id: value}})
+        if app_id in result.get("updated", {}):
+            return
+        error = result.get("notUpdated", {}).get(app_id, {})
+    else:
+        result = stalwart.call("x:Application/set", {"create": {"webui": value}})
+        if "webui" in result.get("created", {}):
+            return
+        error = result.get("notCreated", {}).get("webui", {})
+    raise Failure(f"WebUI application: {error.get('type')} {error.get('description', '')}")
+
+
+def bundle_assets(bundle, name=None):
+    """The asset paths the bundle's index.html loads (e.g. assets/index-<hash>.js): unique to
+    a build, so a page that references all of them comes from this bundle. Stalwart rewrites
+    the prefix for the mount path, but keeps the file names. bundle: a path or a file object."""
+    name = name or bundle
+    try:
+        with zipfile.ZipFile(bundle) as archive:
+            html = archive.read("index.html").decode()
+    except (zipfile.BadZipFile, KeyError) as e:
+        raise Failure(f"{name}: not a WebUI bundle ({e})")
+    assets = sorted(set(re.findall(r"assets/[A-Za-z0-9._-]+\.(?:js|css)", html)))
+    if not assets:
+        raise Failure(f"{name}: index.html references no assets/ files; cannot tell which bundle a pod serves")
+    return assets
+
+
+WEBUI_MAX_BUNDLE = 64 << 20
+
+
+def fetch_bundle(url):
+    """The bundle at url, for the restore to know what Stalwart should load from it."""
+    try:
+        with urllib.request.urlopen(url, timeout=60) as resp:
+            data = resp.read(WEBUI_MAX_BUNDLE + 1)
+    except (OSError, ValueError) as e:
+        raise Failure(f"cannot download {url} to check the pods against ({e}); restoring needs egress to "
+                      "GitHub for this Job and for Stalwart. Without it, keep webui.pinned: true")
+    if len(data) > WEBUI_MAX_BUNDLE:
+        raise Failure(f"{url}: larger than {WEBUI_MAX_BUNDLE >> 20} MiB")
+    return data
+
+
+def fetch_page(url):
+    """The page at url, or "" when it cannot be fetched."""
+    try:
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            return resp.read().decode(errors="replace")
+    except (OSError, ValueError):
+        return ""
+
+
+def stale_replicas(w, replicas, assets):
+    """Pods whose /admin or /account does not serve the bundle, as "<pod> <path>"."""
+    stale = []
+    for i in range(replicas):
+        base = w["replicaUrl"].format(ordinal=i)
+        for prefix in ("/admin/", "/account/"):
+            page = fetch_page(base + prefix)
+            if not all(asset in page for asset in assets):
+                stale.append(f"{w['podName'].format(ordinal=i)}{prefix}")
+    return stale
+
+
+def update_apps(stalwart):
+    """Makes Stalwart load the WebUI from resourceUrl again: on the node that takes the call
+    from the URL, on the others from the bundle it stored. Changing resourceUrl alone only drops
+    the stored bundle; running pods keep serving the one they unpacked."""
+    result = stalwart.call("x:Action/set", {"create": {"webui": {"@type": "UpdateApps"}}})
+    if "webui" not in result.get("created", {}):
+        error = result.get("notCreated", {}).get("webui", {})
+        raise Failure(f"UpdateApps: {error.get('type')} {error.get('description', '')}")
+
+
+def webui(config, kube, stalwart):
+    w, ss = config["webui"], config["statefulset"]
+    app = webui_application(stalwart, w["mode"] == "pin")
+    current = (app or {}).get("resourceUrl") or ""
+
+    if w["mode"] == "restore":
+        # file:// -> upstream#restoring -> UpdateApps -> every pod serves upstream -> upstream.
+        # The marker stays until the last step, so a retry after any failure runs UpdateApps again.
+        if not current.startswith(WEBUI_FILE_PREFIX) and current != WEBUI_RESTORING_URL:
+            log("webui", "not pinned by the chart; nothing to restore")
+            return
+        # Before any write: without the upstream bundle there is nothing to check the pods against.
+        assets = bundle_assets(io.BytesIO(fetch_bundle(WEBUI_UPSTREAM_URL)), WEBUI_UPSTREAM_URL)
+        replicas = kube.get_statefulset(ss["namespace"], ss["name"])["spec"].get("replicas", 1)
+        if current.startswith(WEBUI_FILE_PREFIX):
+            set_application(stalwart, app["id"], {"resourceUrl": WEBUI_RESTORING_URL})
+        update_apps(stalwart)
+        deadline = time.time() + ss["timeoutSeconds"]
+        # Stalwart reports success even when its download failed: check what each pod serves.
+        while True:
+            stale = stale_replicas(w, replicas, assets)
+            if not stale:
+                break
+            if time.time() > deadline:
+                raise Failure(f"not serving the upstream WebUI after UpdateApps: {', '.join(stale)}; can Stalwart reach "
+                              "GitHub? The URL keeps its #restoring marker, so the next run tries again")
+            time.sleep(3)
+        # Changing the URL once more drops the stored bundle again, which running pods keep
+        # serving; a pod that starts later downloads it, as Stalwart does without the chart.
+        set_application(stalwart, app["id"], {"resourceUrl": WEBUI_UPSTREAM_URL})
+        log("webui", "every pod serves the upstream WebUI; restored Stalwart's upstream URL"
+            + (f" in place of {current}" if current != WEBUI_RESTORING_URL else " (resumed)"))
+        return
+
+    assets = bundle_assets(w["bundle"])
+    deadline = time.time() + ss["timeoutSeconds"]
+    # Every serving pod must have the file before the shared URL names it.
+    while True:
+        statefulset = kube.get_statefulset(ss["namespace"], ss["name"])
+        image = webui_init_image(statefulset)
+        if image == w["image"] and rolled_out(statefulset):
+            break
+        if time.time() > deadline:
+            if image != w["image"]:
+                raise Failure(f"StatefulSet {ss['name']} has WebUI image {image}, this release expects {w['image']} "
+                              "(another upgrade or rollback under way?); not switching the WebUI")
+            raise Failure(f"StatefulSet {ss['name']} did not roll out within {ss['timeoutSeconds']}s; not switching the WebUI")
+        time.sleep(5)
+    replicas = statefulset["spec"].get("replicas", 1)
+
+    if app and current == w["resourceUrl"] and app.get("enable", True) and not stale_replicas(w, replicas, assets):
+        log("webui", f"every pod serves {current}")
+        return
+    if app:
+        if current != w["resourceUrl"] or not app.get("enable", True):
+            set_application(stalwart, app["id"], {"resourceUrl": w["resourceUrl"], "enable": True})
+    else:
+        set_application(stalwart, None, {"description": WEBUI_DESCRIPTION, "enable": True,
+                                         "resourceUrl": w["resourceUrl"], "urlPrefix": WEBUI_PREFIXES})
+    update_apps(stalwart)
+    # Stalwart reports success even when a pod cannot read the file: check what each one serves.
+    while True:
+        stale = stale_replicas(w, replicas, assets)
+        if not stale:
+            break
+        if time.time() > deadline:
+            raise Failure(f"not serving {w['resourceUrl']} after UpdateApps: {', '.join(stale)}")
+        time.sleep(3)
+    log("webui", f"every pod serves {w['resourceUrl']}" + (f" (was {current})" if current and current != w["resourceUrl"] else ""))
 
 
 # --- System accounts ----------------------------------------------------------------------
@@ -569,10 +736,16 @@ def main():
             sys.exit(1)
         sys.exit(0)
     stalwart = Stalwart(config["stalwartUrl"], os.environ["STALWART_USER"], os.environ["STALWART_PASSWORD"])
+    if sys.argv[1:] == ["webui"]:
+        try:
+            webui(config, kube, stalwart)
+        except Failure as e:
+            log("webui", f"FAILED: {e}")
+            sys.exit(1)
+        sys.exit(0)
     try:
-        force = blob_key(config, stalwart)
         if config.get("restart"):
-            restart(config, kube, stalwart, force)
+            restart(config, kube, stalwart)
     except Failure as e:
         log("restart", f"FAILED: {e}")
         sys.exit(1)
