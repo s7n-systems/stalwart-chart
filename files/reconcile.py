@@ -33,12 +33,15 @@ passwords of the account (adminAccount.clients), like those of the system accoun
 
 WebUI (webui.pinned, `reconcile.py webui`, a Job after this one that also runs on rollback):
 Stalwart keeps one WebUI resourceUrl for the whole cluster, and every pod must be able to read
-the file it names when it loads the bundle. Pinned, the Job waits until the StatefulSet's
+the file it names when it loads the bundle. Pinned, the Job first checks that the bundle's
+manifest has the version of webui.image.tag, which names the file (a tag changed without its
+digest would label the old bundle with the new version), then waits until the StatefulSet's
 template carries this release's WebUI init image and that template has rolled out to every
 ready replica, and only then points the WebUI application at the bundle's versioned file name
 and runs UpdateApps (a new URL alone only drops Stalwart's stored bundle). Stalwart reports
 success even when a pod cannot read the file, so the Job then checks each pod's /admin and
-/account for the assets of the bundle it got from the same image. A template with another image
+/account for the assets of the bundle it got from the same image, rereading the replica count
+between checks, as an autoscaler may change it meanwhile. A template with another image
 (a later upgrade or rollback is under way) is never written for. Not pinned, it sets Stalwart's
 upstream URL again, but only over the chart's own file:// URL, and otherwise changes nothing.
 The pods no longer mount the bundle then; Stalwart keeps serving the copy it stored. Stalwart
@@ -369,6 +372,21 @@ def bundle_assets(bundle, name=None):
     return assets
 
 
+def bundle_version(bundle):
+    """The version in the bundle's manifest (stalwart-app.json), without a leading v."""
+    try:
+        with zipfile.ZipFile(bundle) as archive:
+            manifest = json.loads(archive.read("stalwart-app.json"))
+    except (zipfile.BadZipFile, KeyError, ValueError) as e:
+        raise Failure(f"{bundle}: no readable stalwart-app.json ({e})")
+    return str(manifest.get("version", "")).removeprefix("v")
+
+
+def replica_count(kube, ss):
+    """The StatefulSet's replicas now: an autoscaler may change them while the Job waits."""
+    return kube.get_statefulset(ss["namespace"], ss["name"])["spec"].get("replicas", 1)
+
+
 WEBUI_MAX_BUNDLE = 64 << 20
 
 
@@ -429,7 +447,7 @@ def webui(config, kube, stalwart):
             return
         # Before any write: without the upstream bundle there is nothing to check the pods against.
         assets = bundle_assets(io.BytesIO(fetch_bundle(WEBUI_UPSTREAM_URL)), WEBUI_UPSTREAM_URL)
-        replicas = kube.get_statefulset(ss["namespace"], ss["name"])["spec"].get("replicas", 1)
+        replicas = replica_count(kube, ss)
         if current.startswith(WEBUI_FILE_PREFIX):
             set_application(stalwart, app["id"], {"resourceUrl": WEBUI_RESTORING_URL})
         update_apps(stalwart)
@@ -439,6 +457,7 @@ def webui(config, kube, stalwart):
             stale = stale_replicas(w, replicas, assets)
             if not stale:
                 break
+            replicas = replica_count(kube, ss)
             if time.time() > deadline:
                 raise Failure(f"not serving the upstream WebUI after UpdateApps: {', '.join(stale)}; can Stalwart reach "
                               "GitHub? The URL keeps its #restoring marker, so the next run tries again")
@@ -451,6 +470,12 @@ def webui(config, kube, stalwart):
         return
 
     assets = bundle_assets(w["bundle"])
+    # The pods name the file after webui.image.tag but get the bundle of webui.image.digest:
+    # a tag changed without its digest would put the old bundle under the new version's name.
+    version = bundle_version(w["bundle"])
+    if version != w["version"].removeprefix("v"):
+        raise Failure(f"webui.image.tag is {w['version']}, but the image ({w['image']}) holds WebUI {version}: "
+                      "set webui.image.digest to the digest of that tag; not switching the WebUI")
     deadline = time.time() + ss["timeoutSeconds"]
     # Every serving pod must have the file before the shared URL names it.
     while True:
@@ -481,6 +506,7 @@ def webui(config, kube, stalwart):
         stale = stale_replicas(w, replicas, assets)
         if not stale:
             break
+        replicas = replica_count(kube, ss)
         if time.time() > deadline:
             raise Failure(f"not serving {w['resourceUrl']} after UpdateApps: {', '.join(stale)}")
         time.sleep(3)

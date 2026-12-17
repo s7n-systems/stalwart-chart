@@ -156,9 +156,10 @@ Pinning also keeps the WebUI in step with Stalwart: after an upgrade that needs 
 
 The WebUI Job runs after every install, upgrade and rollback (`helm rollback`), as the last hook. When pinning, it:
 
-1. waits until the StatefulSet's template carries this release's WebUI image and has rolled out to every ready pod, so each pod has the file before Stalwart's one, cluster-wide URL names it. A template with another image (a later upgrade or rollback under way) fails the Job without a change;
-2. sets the URL and runs Stalwart's `UpdateApps` action: a new URL alone only drops Stalwart's stored bundle, and running pods keep serving the one they unpacked;
-3. checks `/admin` and `/account` on every pod for the assets of its own copy of the bundle, because Stalwart reports success even when a pod cannot read the file.
+1. checks that the bundle in `webui.image` has the version of `webui.image.tag`, which names the file: a tag changed without its digest fails the Job before any change, instead of filing the old bundle under the new version;
+2. waits until the StatefulSet's template carries this release's WebUI image and has rolled out to every ready pod, so each pod has the file before Stalwart's one, cluster-wide URL names it. A template with another image (a later upgrade or rollback under way) fails the Job without a change;
+3. sets the URL and runs Stalwart's `UpdateApps` action: a new URL alone only drops Stalwart's stored bundle, and running pods keep serving the one they unpacked;
+4. checks `/admin` and `/account` on every pod for the assets of its own copy of the bundle, because Stalwart reports success even when a pod cannot read the file. It reads the replica count again between checks, so an autoscaler that scales in meanwhile does not fail the Job.
 
 This needs a rolling update without a partition: while pinned, the chart refuses `updateStrategy.type: OnDelete` and `rollingUpdate.partition` above 0.
 
