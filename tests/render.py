@@ -1603,13 +1603,13 @@ class ChartChecks(unittest.TestCase):
         self.assertEqual(webui['spec']['template']['spec']['containers'][0]['command'], ['python3', '-I', '/config/reconcile.py', 'webui'])
         init = pod(docs)['initContainers'][0]
         self.assertEqual(init['name'], 'webui')
-        self.assertEqual(init['command'], ['cp', '/webui/webui.zip', '/opt/stalwart/webui/webui-2.2.0.zip'])
+        self.assertEqual(init['command'], ['cp', '/webui/webui.zip', '/opt/stalwart/webui/webui-2.3.1.zip'])
         self.assertTrue(init['securityContext']['readOnlyRootFilesystem'])
         self.assertIn({'name': 'webui', 'mountPath': '/opt/stalwart/webui', 'readOnly': True}, pod(docs)['containers'][0]['volumeMounts'])
         self.assertIn({'name': 'webui', 'emptyDir': {'sizeLimit': '16Mi'}}, pod(docs)['volumes'])
         config = reconcile_config(docs)
         # The Job waits for exactly the image the template carries.
-        self.assertEqual(config['webui'], {'mode': 'pin', 'resourceUrl': 'file:///opt/stalwart/webui/webui-2.2.0.zip', 'image': init['image'],
+        self.assertEqual(config['webui'], {'mode': 'pin', 'resourceUrl': 'file:///opt/stalwart/webui/webui-2.3.1.zip', 'image': init['image'],
                                            'bundle': '/bundle/webui.zip', 'podName': 'stalwart-{ordinal}',
                                            'replicaUrl': 'http://stalwart-{ordinal}.stalwart-headless.mail.svc:8080'})
         # The Job gets the same bundle to check what each pod serves.
@@ -1625,8 +1625,8 @@ class ChartChecks(unittest.TestCase):
         render({**admin, 'updateStrategy': {'type': 'RollingUpdate', 'rollingUpdate': {'partition': 1}}}, succeeds=False)
         render({**admin, 'webui': {'pinned': False}, 'updateStrategy': {'type': 'OnDelete'}})
         # A new version is a new file name, which makes Stalwart drop its cached bundle.
-        config = reconcile_config(render({**admin, 'webui': {'pinned': True, 'image': {'tag': '2.2.0'}}}))
-        self.assertEqual(config['webui']['resourceUrl'], 'file:///opt/stalwart/webui/webui-2.2.0.zip')
+        config = reconcile_config(render({**admin, 'webui': {'pinned': True, 'image': {'tag': '2.3.1'}}}))
+        self.assertEqual(config['webui']['resourceUrl'], 'file:///opt/stalwart/webui/webui-2.3.1.zip')
         # extraInitContainers follow the chart's.
         docs = render({**admin, 'extraInitContainers': [{'name': 'mine', 'image': 'busybox'}]})
         self.assertEqual([c['name'] for c in pod(docs)['initContainers']], ['webui', 'mine'])

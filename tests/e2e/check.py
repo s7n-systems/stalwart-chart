@@ -418,38 +418,38 @@ def wait_ready():
         time.sleep(1)
 
 
-old_config, new_config = webui_config("2.1.3"), webui_config("2.2.0")
+old_config, new_config = webui_config("2.2.0"), webui_config("2.3.1")
 set_template(old_config["webui"]["image"])
-check("pin 2.1.3: job succeeds", run_job(old_config, args=["webui"]) == 0, LAST_OUTPUT[0])
-check("pin 2.1.3: URL names the 2.1.3 file", webui_url() == "file:///opt/stalwart/webui/webui-2.1.3.zip", webui_url())
-check("pin 2.1.3: /admin and /account serve 2.1.3", serves("2.1.3"))
+check("pin 2.2.0: job succeeds", run_job(old_config, args=["webui"]) == 0, LAST_OUTPUT[0])
+check("pin 2.2.0: URL names the 2.2.0 file", webui_url() == "file:///opt/stalwart/webui/webui-2.2.0.zip", webui_url())
+check("pin 2.2.0: /admin and /account serve 2.2.0", serves("2.2.0"))
 
 check("upgrade before the rollout: job refuses", run_job(new_config, args=["webui"]) != 0)
-check("upgrade before the rollout: URL and bundle unchanged", webui_url().endswith("webui-2.1.3.zip") and serves("2.1.3"), webui_url())
+check("upgrade before the rollout: URL and bundle unchanged", webui_url().endswith("webui-2.2.0.zip") and serves("2.2.0"), webui_url())
 
 set_template(new_config["webui"]["image"])
 check("upgrade after the rollout: job succeeds", run_job(new_config, args=["webui"]) == 0, LAST_OUTPUT[0])
-check("upgrade: /admin and /account serve 2.2.0 at once", serves("2.2.0") and webui_url().endswith("webui-2.2.0.zip"), webui_url())
+check("upgrade: /admin and /account serve 2.3.1 at once", serves("2.3.1") and webui_url().endswith("webui-2.3.1.zip"), webui_url())
 check("unchanged rerun: nothing written", run_job(new_config, args=["webui"]) == 0 and "every pod serves" in LAST_OUTPUT[0], LAST_OUTPUT[0])
 
 set_template(old_config["webui"]["image"])
 check("rollback: job succeeds", run_job(old_config, args=["webui"]) == 0, LAST_OUTPUT[0])
-check("rollback: /admin and /account serve 2.1.3 again", serves("2.1.3") and webui_url().endswith("webui-2.1.3.zip"), webui_url())
+check("rollback: /admin and /account serve 2.2.0 again", serves("2.2.0") and webui_url().endswith("webui-2.2.0.zip"), webui_url())
 
 subprocess.run(["docker", "restart", "sa-test-stalwart"], check=True, capture_output=True)
 wait_ready()
-check("restart: Stalwart still serves the pinned 2.1.3", serves("2.1.3"))
+check("restart: Stalwart still serves the pinned 2.2.0", serves("2.2.0"))
 
 def serves_upstream():
-    """True when /admin serves a bundle other than the pinned 2.1.3 (upstream v2 is newer)."""
+    """True when /admin serves a bundle other than the pinned 2.2.0 (upstream v2 is newer)."""
     try:
         page = urllib.request.urlopen("http://127.0.0.1:8080/admin/", timeout=10).read().decode()
     except OSError:
         return False
-    return bool(ENTRY.findall(page)) and not serves("2.1.3")
+    return bool(ENTRY.findall(page)) and not serves("2.2.0")
 
 
-check("restore (pinned false): job succeeds", run_job(webui_config("2.1.3", pinned=False), args=["webui"]) == 0, LAST_OUTPUT[0])
+check("restore (pinned false): job succeeds", run_job(webui_config("2.2.0", pinned=False), args=["webui"]) == 0, LAST_OUTPUT[0])
 check("restore: Stalwart's upstream URL is back", webui_url() == UPSTREAM, webui_url())
 # The fragment on the intermediate URL is not sent: UpdateApps fetched the upstream bundle.
 check("restore: the upstream bundle is served at once", serves_upstream())
@@ -459,14 +459,14 @@ check("restore, restart: the upstream bundle is served", serves_upstream())
 
 # A restore that wrote its URL, then died before UpdateApps: the pods still serve the pin.
 app_id = next(a["id"] for a in jmap("x:Application/get", {})["list"] if a.get("description") == "Stalwart Web Interface")
-check("re-pin 2.1.3 for the interrupted restore", run_job(old_config, args=["webui"]) == 0 and serves("2.1.3"), LAST_OUTPUT[0])
+check("re-pin 2.2.0 for the interrupted restore", run_job(old_config, args=["webui"]) == 0 and serves("2.2.0"), LAST_OUTPUT[0])
 jmap("x:Application/set", {"update": {app_id: {"resourceUrl": UPSTREAM + "#restoring"}}})
-check("interrupted restore: the pinned bundle is still served", serves("2.1.3"))
-check("interrupted restore: the retry succeeds", run_job(webui_config("2.1.3", pinned=False), args=["webui"]) == 0
+check("interrupted restore: the pinned bundle is still served", serves("2.2.0"))
+check("interrupted restore: the retry succeeds", run_job(webui_config("2.2.0", pinned=False), args=["webui"]) == 0
       and "resumed" in LAST_OUTPUT[0], LAST_OUTPUT[0])
 check("interrupted restore: upstream URL and bundle", webui_url() == UPSTREAM and serves_upstream(), webui_url())
 jmap("x:Application/set", {"update": {app_id: {"resourceUrl": "https://mirror.example.invalid/webui.zip"}}})
-check("restore leaves a URL set outside the chart", run_job(webui_config("2.1.3", pinned=False), args=["webui"]) == 0
+check("restore leaves a URL set outside the chart", run_job(webui_config("2.2.0", pinned=False), args=["webui"]) == 0
       and webui_url() == "https://mirror.example.invalid/webui.zip", webui_url())
 jmap("x:Application/set", {"update": {app_id: {"resourceUrl": UPSTREAM}}})
 

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # End-to-end test of the pinned WebUI on two Stalwart replicas in a throwaway kind cluster:
-#   1. helm install with WebUI 2.1.3: every pod serves 2.1.3 on /admin and /account
-#   2. helm upgrade to 2.2.0: the WebUI Job switches only after the rollout; every pod serves 2.2.0
-#   3. a pod deleted and recreated still serves 2.2.0
-#   4. helm rollback to 2.1.3: the post-rollback WebUI Job; every pod serves 2.1.3 again
-#   5. no fsGroup, upgraded to 2.2.0: the non-root init container still writes the emptyDir
-#      (kubelet creates it world-writable), and every pod serves 2.2.0
+#   1. helm install with WebUI 2.2.0: every pod serves 2.2.0 on /admin and /account
+#   2. helm upgrade to 2.3.1: the WebUI Job switches only after the rollout; every pod serves 2.3.1
+#   3. a pod deleted and recreated still serves 2.3.1
+#   4. helm rollback to 2.2.0: the post-rollback WebUI Job; every pod serves 2.2.0 again
+#   5. no fsGroup, upgraded to 2.3.1: the non-root init container still writes the emptyDir
+#      (kubelet creates it world-writable), and every pod serves 2.3.1
 #   6. webui.pinned false: Stalwart's upstream URL is back, the pods no longer mount the bundle
 #      and still serve the WebUI
 # A page is matched by the hashed asset names of the expected bundle's index.html, so an HTTP
@@ -26,9 +26,9 @@ created=0
 failures=0
 forwards=()
 
-BUSYBOX="docker.io/library/busybox:1.38.0-musl@sha256:80e38f9a1b39188b8bdb28879178edb322a4402b081a9aedda1924609decd6f6"
-POSTGRES="docker.io/library/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f"
-REDIS="docker.io/library/redis:8-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483"
+BUSYBOX="docker.io/library/busybox:1.38.0-musl@sha256:d08c8fa1bd2ff48a2e28bab531d5076edf66eed42730a526557206210ebe529c"
+POSTGRES="docker.io/library/postgres:19-alpine@sha256:c11abae8b93955fd349fc6aa13cb13b950b8dd7a9317ed11d48f87446a2e641b"
+REDIS="docker.io/library/redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2"
 UPSTREAM="https://github.com/stalwartlabs/webui/releases/download/v2/webui.zip"
 
 cleanup() {
@@ -139,7 +139,7 @@ for tool in kind kubectl helm curl python3 docker; do
 done
 ok "tools present"
 
-step "WebUI bundle images 2.1.3 and 2.2.0"
+step "WebUI bundle images 2.2.0 and 2.3.1"
 while read -r version sha256; do
   curl -sfL -o "$work/webui-$version.zip" "https://github.com/stalwartlabs/webui/releases/download/v$version/webui.zip"
   echo "$sha256  $work/webui-$version.zip" | sha256sum -c --quiet
@@ -148,15 +148,15 @@ while read -r version sha256; do
   printf 'FROM %s\nCOPY --chmod=0444 webui.zip /webui/webui.zip\nUSER 65532:65532\n' "$BUSYBOX" > "$work/image-$version/Dockerfile"
   docker build -q -t "localhost/stalwart-webui:$version" "$work/image-$version" >/dev/null
 done <<'BUNDLES'
-2.1.3 e2ec83efb347632a8309fbba5e399a9fd6837f233c699f7e7cd2e09300cdc574
 2.2.0 444ca1edf67ac984ac207d52457bcb84c7f1746e9871058e1a71771aa01ce010
+2.3.1 8b0151ec68e382c97be9f51d5ea7d6839f0ff3dea15d5763236cc8d9fbcba1dd
 BUNDLES
 ok "images built"
 
 step "kind cluster with PostgreSQL and Redis"
 kind create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --wait 180s >/dev/null 2>&1
 created=1
-for version in 2.1.3 2.2.0; do
+for version in 2.2.0 2.3.1; do
   docker save "localhost/stalwart-webui:$version" -o "$work/webui-$version.tar"
   kind load image-archive "$work/webui-$version.tar" --name "$cluster" >/dev/null
 done
@@ -212,36 +212,36 @@ YAML
 kubectl -n mail wait deployment/postgres deployment/redis --for=condition=Available --timeout=180s >/dev/null || die "PostgreSQL and Redis"
 ok "cluster $cluster"
 
-step "1. helm install with WebUI 2.1.3"
+step "1. helm install with WebUI 2.2.0"
 helm_release upgrade || die "helm install"
-check "every pod serves 2.1.3" every_pod_serves 2.1.3
-check "the URL names the 2.1.3 file" test "$(webui_url)" = "file:///opt/stalwart/webui/webui-2.1.3.zip"
-
-step "2. helm upgrade to WebUI 2.2.0"
-helm_release upgrade --set webui.image.tag=2.2.0 || die "helm upgrade"
 check "every pod serves 2.2.0" every_pod_serves 2.2.0
 check "the URL names the 2.2.0 file" test "$(webui_url)" = "file:///opt/stalwart/webui/webui-2.2.0.zip"
+
+step "2. helm upgrade to WebUI 2.3.1"
+helm_release upgrade --set webui.image.tag=2.3.1 || die "helm upgrade"
+check "every pod serves 2.3.1" every_pod_serves 2.3.1
+check "the URL names the 2.3.1 file" test "$(webui_url)" = "file:///opt/stalwart/webui/webui-2.3.1.zip"
 
 step "3. a recreated pod"
 kubectl -n mail delete pod stalwart-1 --wait >/dev/null
 kubectl -n mail rollout status statefulset/stalwart --timeout=300s >/dev/null || die "pod recreation"
-check "every pod serves 2.2.0 after a pod was recreated" every_pod_serves 2.2.0
+check "every pod serves 2.3.1 after a pod was recreated" every_pod_serves 2.3.1
 
-step "4. helm rollback to the 2.1.3 revision"
+step "4. helm rollback to the 2.2.0 revision"
 helm_release rollback 1 || die "helm rollback"
-check "every pod serves 2.1.3 again" every_pod_serves 2.1.3
-check "the URL names the 2.1.3 file" test "$(webui_url)" = "file:///opt/stalwart/webui/webui-2.1.3.zip"
+check "every pod serves 2.2.0 again" every_pod_serves 2.2.0
+check "the URL names the 2.2.0 file" test "$(webui_url)" = "file:///opt/stalwart/webui/webui-2.2.0.zip"
 
-step "5. no fsGroup, upgraded to WebUI 2.2.0"
+step "5. no fsGroup, upgraded to WebUI 2.3.1"
 # New pods with new emptyDirs: the copy runs as UID 2000 into a volume no group was set on.
-helm_release upgrade --set webui.image.tag=2.2.0 --set podSecurityContext.fsGroup=null \
+helm_release upgrade --set webui.image.tag=2.3.1 --set podSecurityContext.fsGroup=null \
   --set podSecurityContext.fsGroupChangePolicy=null || die "helm upgrade without fsGroup"
 check "the template has no fsGroup" test -z \
   "$(kubectl -n mail get statefulset stalwart -o jsonpath='{.spec.template.spec.securityContext.fsGroup}')"
-check "every pod serves 2.2.0" every_pod_serves 2.2.0
+check "every pod serves 2.3.1" every_pod_serves 2.3.1
 
 step "6. webui.pinned false"
-helm_release upgrade --set webui.image.tag=2.2.0 --set webui.pinned=false || die "helm upgrade with webui.pinned=false"
+helm_release upgrade --set webui.image.tag=2.3.1 --set webui.pinned=false || die "helm upgrade with webui.pinned=false"
 check "Stalwart's upstream URL is back" test "$(webui_url)" = "$UPSTREAM"
 check "the pods no longer mount the bundle" test -z \
   "$(kubectl -n mail get statefulset stalwart -o jsonpath='{.spec.template.spec.initContainers[?(@.name=="webui")].name}')"

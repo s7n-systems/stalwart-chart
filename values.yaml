@@ -38,11 +38,11 @@ image:
   repository: "stalwartlabs/stalwart"
   # -- Image tag, kept in sync with the digest by Renovate.
   # @default -- pinned, see values.yaml
-  tag: "v1.2.4"
+  tag: "v1.3.1"
   # -- Multi-arch index digest of the tag. Takes precedence over the tag;
   # clear it to float on the tag instead.
   # @default -- pinned, see values.yaml
-  digest: "sha256:df7bab393cf4cf35c66358cec777d8329049b523ec0a3846f79741f9136b4518"
+  digest: "sha256:da0483a0799aee8ceba5233e85c89ca7aff26ad07c4b14aeab4c56a2e37d402a"
   # -- A digest never changes, so a cached image is always the right one.
   pullPolicy: "IfNotPresent"
   pullSecrets: []
@@ -63,10 +63,10 @@ webui:
     repository: "s7n-systems/stalwart-webui"
     # -- WebUI version; also the bundle's file name, so a new version switches every pod.
     # @default -- pinned, see values.yaml
-    tag: "2.2.0"
+    tag: "2.3.1"
     # -- Multi-arch index digest of the tag.
     # @default -- pinned, see values.yaml
-    digest: "sha256:2c15e14fb6b3d648fb3ec2b13b3643c0b7ec44717cd010b08891bb78a4e583d6"
+    digest: "sha256:31cf9ace0712e1a6fe4cda894a8f30eab4b6d9771ff1ce974f60618f52f59f13"
     pullPolicy: "IfNotPresent"
     pullSecrets: []
   resources:
@@ -286,7 +286,7 @@ provisioning:
       # -- Multi-arch index digest of the tag. Takes precedence over the tag;
       # clear it to float on the tag instead.
       # @default -- pinned, see values.yaml
-      digest: "sha256:b46dfd4fb463bacd6f036b9d3aa7022cd407eefcee67e238ae25d8ce5817b4e3"
+      digest: "sha256:93eab76ffab2e66f6de1d23462282416ab6f0d99938f18d5f2d2ba4fc3845b23"
       pullPolicy: "IfNotPresent"
       pullSecrets: []
     # -- How long to wait for the restarted pods to become ready.
@@ -820,11 +820,11 @@ webmail:
     repository: "bulwarkmail/webmail"
     # -- Image tag, kept in sync with the digest by Renovate.
     # @default -- pinned, see values.yaml
-    tag: "1.22.2"
+    tag: "1.23.0"
     # -- Multi-arch index digest of the tag. Takes precedence over the tag;
     # clear it to float on the tag instead.
     # @default -- pinned, see values.yaml
-    digest: "sha256:707097284fdb66163c6fc4a6349fb0b82029054097063eb257b017eee2832e83"
+    digest: "sha256:de40dcc6949aa2014ed7e8f5c12debca827ef2c317d62c9215d91dead3798d0e"
     pullPolicy: "IfNotPresent"
     pullSecrets: []
 
