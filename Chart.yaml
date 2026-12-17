@@ -3,7 +3,7 @@ apiVersion: "v2"
 name: "stalwart"
 description: "Helm chart for the Stalwart mail and collaboration server, with optional Bulwark webmail"
 type: "application"
-version: "0.9.0"
+version: "0.9.1"
 # Kept in step with image.tag in values.yaml.
 # renovate: image=docker.io/stalwartlabs/stalwart
 appVersion: "v1.3.1"
@@ -55,29 +55,12 @@ annotations:
     - name: "python"
       image: "docker.io/library/python:3.15-alpine@sha256:93eab76ffab2e66f6de1d23462282416ab6f0d99938f18d5f2d2ba4fc3845b23"
     - name: "stalwart-webui"
-      image: "ghcr.io/s7n-systems/stalwart-webui:2.3.1@sha256:31cf9ace0712e1a6fe4cda894a8f30eab4b6d9771ff1ce974f60618f52f59f13"
+      image: "ghcr.io/s7n-systems/stalwart-webui:2.3.1@sha256:634590558328270127a0c8745b79c1c37818aacce3968f31816a79edd47c0055"
     - name: "bulwark"
       image: "ghcr.io/bulwarkmail/webmail:1.23.0@sha256:de40dcc6949aa2014ed7e8f5c12debca827ef2c317d62c9215d91dead3798d0e"
   artifacthub.io/changes: |
-    - kind: "changed"
-      description: "Stalwart 1.3.1: booking pages, meeting polls and video meetings (Zoom, BigBlueButton, Jitsi and others); existing servers need the new role permissions and WebUI 2.3, see the upgrade notes"
-      links:
-        - name: "Stalwart 1.3.0"
-          url: "https://github.com/stalwartlabs/stalwart/releases/tag/v1.3.0"
-        - name: "Stalwart 1.3.1"
-          url: "https://github.com/stalwartlabs/stalwart/releases/tag/v1.3.1"
-    - kind: "security"
-      description: "Stalwart 1.3.0 and 1.3.1: tenant administrators no longer see other tenants' principals and free/busy, sharees can no longer grant rights they lack, Sieve regex and matching can no longer take quadratic time, sign-in requests from other origins can no longer get visitors banned, trace logs no longer contain credentials, and the image ships its distribution's security updates"
-    - kind: "changed"
-      description: "WebUI 2.3.1 (ghcr.io/s7n-systems/stalwart-webui) for webui.pinned: booking pages, polls and video providers"
-      links:
-        - name: "WebUI 2.3.1"
-          url: "https://github.com/stalwartlabs/webui/releases/tag/v2.3.1"
-    - kind: "changed"
-      description: "Bulwark 1.23.0: reworked composer, filters, contacts and phone calendar, booking pages and meeting polls, admin sign-in through SSO and admin groups; needs Stalwart 1.0.3 or newer"
-      links:
-        - name: "Bulwark 1.23.0"
-          url: "https://github.com/bulwarkmail/webmail/releases/tag/1.23.0"
-    - kind: "security"
-      description: "Bulwark 1.23.0: plugin requests and credentials stay with the signed-in login, extra-account servers can no longer sign the browser in, conversation links go through the attachment check, and the login page no longer shows the version; plugin bundles are signed with post-quantum hybrid keys"
+    - kind: "fixed"
+      description: "webui.pinned: the WebUI Job fails before any change when webui.image.tag does not match the version of the bundle in webui.image (a tag changed without its digest), instead of filing the old bundle under the new version's name"
+    - kind: "fixed"
+      description: "webui.pinned: the WebUI Job reads the replica count again between its checks, so a HorizontalPodAutoscaler scaling in meanwhile no longer makes it time out"
 ...

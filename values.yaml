@@ -66,7 +66,7 @@ webui:
     tag: "2.3.1"
     # -- Multi-arch index digest of the tag.
     # @default -- pinned, see values.yaml
-    digest: "sha256:31cf9ace0712e1a6fe4cda894a8f30eab4b6d9771ff1ce974f60618f52f59f13"
+    digest: "sha256:634590558328270127a0c8745b79c1c37818aacce3968f31816a79edd47c0055"
     pullPolicy: "IfNotPresent"
     pullSecrets: []
   resources:

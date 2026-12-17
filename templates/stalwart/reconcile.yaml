@@ -111,7 +111,7 @@ data:
       "lockTimeoutSeconds" (int .Values.provisioning.reconcile.activeDeadlineSeconds)
       "restart" (ternary (dict "namespace" .Release.Namespace "statefulset" $fullname "settingsHash" (include "stalwart.settingsPlan" . | sha256sum) "timeoutSeconds" (int .Values.provisioning.reconcile.restartTimeoutSeconds)) nil (eq (include "stalwart.settingsRestart" .) "true"))
       "statefulset" (dict "namespace" .Release.Namespace "name" $fullname "timeoutSeconds" (int .Values.provisioning.reconcile.restartTimeoutSeconds))
-      "webui" (ternary (dict "mode" (include "stalwart.webuiMode" .) "resourceUrl" (printf "file://%s" (include "stalwart.webuiPath" .)) "image" (include "stalwart.webuiImage" .) "bundle" "/bundle/webui.zip" "replicaUrl" (printf "http://%s-{ordinal}.%s-headless.%s.svc:%s" $fullname $fullname .Release.Namespace (include "stalwart.managementPort" .)) "podName" (printf "%s-{ordinal}" $fullname)) nil (not (empty (include "stalwart.webuiMode" .))))
+      "webui" (ternary (dict "mode" (include "stalwart.webuiMode" .) "version" (.Values.webui.image.tag | toString) "resourceUrl" (printf "file://%s" (include "stalwart.webuiPath" .)) "image" (include "stalwart.webuiImage" .) "bundle" "/bundle/webui.zip" "replicaUrl" (printf "http://%s-{ordinal}.%s-headless.%s.svc:%s" $fullname $fullname .Release.Namespace (include "stalwart.managementPort" .)) "podName" (printf "%s-{ordinal}" $fullname)) nil (not (empty (include "stalwart.webuiMode" .))))
       "smtpCheck" (ternary (dict "host" $check.host "port" (int $check.port) "startTls" $check.startTls) nil $check.enabled)
       "accounts" $accounts
       | toPrettyJson | nindent 4 }}

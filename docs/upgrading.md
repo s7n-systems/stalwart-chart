@@ -1,5 +1,12 @@
 # Upgrading
 
+## Chart 0.9.1: WebUI Job checks
+
+No action needed. Two fixes for `webui.pinned: true`:
+
+- **Tag without its digest:** the pods name the bundle file after `webui.image.tag` but get the bundle of `webui.image.digest`. A tag changed alone filed the old bundle under the new version's name. The WebUI Job now compares the tag with the version in the bundle's manifest and fails before any change when they differ; set the digest of that tag, or clear it to follow the tag.
+- **Autoscaling:** the Job read the replica count once, before it checked every pod. If the HorizontalPodAutoscaler scaled in while it waited, the removed pod never answered and the Job timed out. It now reads the count again between checks.
+
 ## Chart 0.9.0: Stalwart 1.3.1, Bulwark 1.23.0, WebUI 2.3.1
 
 Back up the data store first: Stalwart's release notes do not cover going back from 1.3 to 1.2. Stalwart 1.3 needs two steps after the upgrade:

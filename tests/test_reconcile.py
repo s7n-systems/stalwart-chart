@@ -2,6 +2,7 @@
 import base64
 import copy
 import importlib.util
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -234,13 +235,14 @@ class WebUIChecks(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.bundles = {}
-        for version, asset in (('new', 'index-NEW.js'), ('old', 'index-OLD.js'), ('up', 'index-UP.js')):
+        for version, asset, number in (('new', 'index-NEW.js', '2.3.1'), ('old', 'index-OLD.js', '2.1.1'), ('up', 'index-UP.js', '2.9.9')):
             path = os.path.join(self.tmp.name, f'{version}.zip')
             with zipfile.ZipFile(path, 'w') as z:
                 z.writestr('index.html', f'<script src="./assets/{asset}"></script><link href="./assets/style-{version}.css">')
+                z.writestr('stalwart-app.json', json.dumps({'id': 'webui', 'version': number}))
             self.bundles[version] = path
         self.config = {'statefulset': {'namespace': 'mail', 'name': 'mail', 'timeoutSeconds': 30},
-                       'webui': {'mode': 'pin', 'resourceUrl': self.NEW_URL, 'image': self.NEW, 'bundle': self.bundles['new'],
+                       'webui': {'mode': 'pin', 'version': '2.3.1', 'resourceUrl': self.NEW_URL, 'image': self.NEW, 'bundle': self.bundles['new'],
                                  'replicaUrl': 'http://mail-{ordinal}.mail-headless:8080', 'podName': 'mail-{ordinal}'}}
         self.apps = [{'id': 'app', 'description': r.WEBUI_DESCRIPTION, 'enable': True, 'resourceUrl': self.OLD_URL}]
         self.writes = []
@@ -347,7 +349,7 @@ class WebUIChecks(unittest.TestCase):
         # post-rollback runs the target revision's Job: it expects the old image and waits for it.
         self.apps[0]['resourceUrl'] = self.NEW_URL
         self.serving = {0: 'new', 1: 'new'}
-        self.config['webui'].update(resourceUrl=self.OLD_URL, image=self.OLD, bundle=self.bundles['old'])
+        self.config['webui'].update(version='2.1.1', resourceUrl=self.OLD_URL, image=self.OLD, bundle=self.bundles['old'])
         self.states = [self.statefulset(self.NEW, updated=2), self.statefulset(self.OLD, updated=1), self.statefulset(self.OLD, updated=2)]
         r.webui(self.config, self.kube, self.stalwart)
         self.assertEqual(self.writes, [{'update': {'app': {'resourceUrl': self.OLD_URL, 'enable': True}}}, self.UPDATE_APPS])
@@ -378,6 +380,31 @@ class WebUIChecks(unittest.TestCase):
         with self.assertRaisesRegex(r.Failure, 'look like the WebUI'):
             r.webui(self.config, self.kube, self.stalwart)
         self.assertEqual(self.writes, [])
+
+    def test_tag_without_its_digest_fails_before_any_write(self):
+        # webui.image.tag changed, webui.image.digest not: the image still holds 2.3.1, which the
+        # pods would copy as webui-2.4.0.zip.
+        self.config['webui'].update(version='2.4.0', resourceUrl='file:///opt/stalwart/webui/webui-2.4.0.zip')
+        with self.assertRaisesRegex(r.Failure, 'webui.image.tag is 2.4.0, but the image .* holds WebUI 2.3.1'):
+            r.webui(self.config, self.kube, self.stalwart)
+        self.assertEqual(self.writes, [])
+        self.kube.get_statefulset.assert_not_called()
+        # A leading v on either side is the same version.
+        self.config['webui'].update(version='v2.3.1', resourceUrl=self.NEW_URL)
+        r.webui(self.config, self.kube, self.stalwart)
+
+    def test_scale_down_while_checking_the_pods_does_not_fail(self):
+        # The autoscaler removes mail-1 after UpdateApps: its address no longer serves anything.
+        self.unreadable = {1}
+        self.states = [self.statefulset(self.NEW, updated=2), self.statefulset(self.NEW, updated=1, replicas=1)]
+        r.webui(self.config, self.kube, self.stalwart)
+        self.assertEqual(self.writes, [{'update': {'app': {'resourceUrl': self.NEW_URL, 'enable': True}}}, self.UPDATE_APPS])
+
+    def test_restore_scale_down_while_checking_the_pods_does_not_fail(self):
+        self.unreadable = {1}
+        self.states = [self.statefulset(self.NEW, updated=2), self.statefulset(self.NEW, updated=1, replicas=1)]
+        self.restore()
+        self.assertEqual(self.apps[0]['resourceUrl'], r.WEBUI_UPSTREAM_URL)
 
     def test_bundle_assets_are_read_from_index_html(self):
         self.assertEqual(r.bundle_assets(self.bundles['new']), ['assets/index-NEW.js', 'assets/style-new.css'])
