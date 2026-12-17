@@ -69,14 +69,14 @@ while read -r version sha256; do
   curl -sfL -o "$work/webui/webui-$version.zip" "https://github.com/stalwartlabs/webui/releases/download/v$version/webui.zip"
   echo "$sha256  $work/webui/webui-$version.zip" | sha256sum -c --quiet
 done <<'BUNDLES'
-2.1.3 e2ec83efb347632a8309fbba5e399a9fd6837f233c699f7e7cd2e09300cdc574
 2.2.0 444ca1edf67ac984ac207d52457bcb84c7f1746e9871058e1a71771aa01ce010
+2.3.1 8b0151ec68e382c97be9f51d5ea7d6839f0ff3dea15d5763236cc8d9fbcba1dd
 BUNDLES
 chmod -R a+rX "$work/webui"
 
 echo "== the Kubernetes API"
 docker rm -f sa-test-k3s >/dev/null 2>&1 || true
-docker run -d --name sa-test-k3s --network host --tmpfs /run --tmpfs /var/run docker.io/rancher/k3s:v1.37.1-k3s1@sha256:ca7f37d993d82ef0dcdcfecb2e0e2618ea541dbaffc620c8cedebe01a82acd0d \
+docker run -d --name sa-test-k3s --network host --tmpfs /run --tmpfs /var/run docker.io/rancher/k3s:v1.37.4-k3s1@sha256:df13d70f3ae9f8b4fc60516ef6c78d6f7da7367e41016611ed9a7f2e9b804f9a \
   server --disable-agent --disable traefik,metrics-server,coredns,local-storage,servicelb --tls-san 127.0.0.1 >/dev/null
 for _ in $(seq 1 90); do docker exec sa-test-k3s kubectl get --raw /readyz >/dev/null 2>&1 && break; sleep 1; done
 docker exec sa-test-k3s cat /etc/rancher/k3s/k3s.yaml > "$work/kubeconfig"

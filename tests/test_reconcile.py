@@ -225,9 +225,9 @@ def b64(value):
 
 
 class WebUIChecks(unittest.TestCase):
-    NEW = 'ghcr.io/s7n-systems/stalwart-webui:2.2.0@sha256:' + 'b' * 64
+    NEW = 'ghcr.io/s7n-systems/stalwart-webui:2.3.1@sha256:' + 'b' * 64
     OLD = 'ghcr.io/s7n-systems/stalwart-webui:2.1.1@sha256:' + 'a' * 64
-    NEW_URL = 'file:///opt/stalwart/webui/webui-2.2.0.zip'
+    NEW_URL = 'file:///opt/stalwart/webui/webui-2.3.1.zip'
     OLD_URL = 'file:///opt/stalwart/webui/webui-2.1.1.zip'
     UPDATE_APPS = {'create': {'webui': {'@type': 'UpdateApps'}}}
 

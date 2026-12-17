@@ -1,5 +1,31 @@
 # Upgrading
 
+## Chart 0.9.0: Stalwart 1.3.1, Bulwark 1.23.0, WebUI 2.3.1
+
+Back up the data store first: Stalwart's release notes do not cover going back from 1.3 to 1.2. Stalwart 1.3 needs two steps after the upgrade:
+
+1. **Default role permissions:** default roles created before 1.3.0 lack the permissions for booking pages, meeting polls and video providers (`sysBooking*`, `sysBookingPage*`, `sysBookingProfile*`, `sysBookingSlot*`, `sysPoll*`, `sysPollResponse*`, `sysVideoProvider*`). Upgrade with `extraEnv: {STALWART_UPDATE_ROLE_PERMISSIONS: "true"}`, wait until every pod has restarted, then upgrade again without the variable, as for 0.8.0 below. Accounts in roles of your own need the permissions added by hand.
+2. **WebUI 2.3:** the WebUI manages booking pages, polls and video providers only from 2.3.0 on. Create the action Update applications under Management > Actions in the WebUI, or run `stalwart-cli create Action/UpdateApps`. With `webui.pinned: true`, the chart installs 2.3.1 on every pod by itself.
+
+Stalwart 1.3.0 and 1.3.1 ([1.3.0](https://github.com/stalwartlabs/stalwart/releases/tag/v1.3.0), [1.3.1](https://github.com/stalwartlabs/stalwart/releases/tag/v1.3.1)):
+
+- **Booking pages, meeting polls and video meetings** (Zoom, BigBlueButton, Jitsi, Galène, MiroTalk, OpenVidu or a URL template), managed in the WebUI.
+- **New public paths:** `/book`, `/poll`, `/video` and `/rsvp`. The chart routes every path to Stalwart by default; if you narrowed `ingress.hosts[].paths` or `gatewayAPI.httpRoute.paths`, add these.
+- **RSVP links** now use `/rsvp#i=...`. Links in invitations sent before 1.3.0 (`/calendar/rsvp`) keep working until they expire (90 days by default).
+- **Removed settings:** the OpenID Connect directory's `trustedProvider` (list the issuer's host name or address in the system setting `tenantTrustedDestinations` instead) and the calendar's `httpRsvpUrl`. The chart sets neither; remove them from `provisioning.extraPlan` if you set them there.
+- **Other changes:** calendar `maxAttendees` defaults to 100 (was 20) unless set; new ACME certificate keys use ECDSA P-384; turning off `enable` on a domain now stops it from receiving mail and signing in.
+- **Security fixes:** tenant administrators no longer see other tenants' principals and free/busy; a mailbox sharee can no longer grant rights it does not hold; Sieve regex, wildcard and substring tests can no longer take time quadratic in the message size; cross-origin sign-in requests can no longer get visitors banned; trace logs redact credentials; the image ships its distribution's security updates.
+
+Bulwark 1.23.0 ([release notes](https://github.com/bulwarkmail/webmail/releases/tag/1.23.0)):
+
+- **Needs Stalwart 1.0.3 or newer**, which every chart version since 0.4.0 ships.
+- **Removed setting:** `LOGIN_SHOW_VERSION`; the login page never shows the version now. Remove it from `webmail.extraEnv` if you set it.
+- **Admin dashboard:** sign-in through single sign-on, admin groups from the identity provider (`ADMIN_GROUPS`, `ADMIN_GROUPS_CLAIM`) and switching off the shared admin password (`ADMIN_PASSWORD_LOGIN=false`), set in Admin > Authentication or through `webmail.extraEnv`.
+- **Booking pages and meeting polls** in the calendar are off by default; turn them on with `BOOKING_PAGES_ENABLED` and `MEETING_POLLS_ENABLED` in `webmail.extraEnv`.
+- **Plugins** are signed with a post-quantum hybrid key that Bulwark keeps in its data or the shared store. With `webmail.adminConfigReadonly`, plugins are signed with Ed25519 alone.
+- **Support licence:** kept in `/app/data/license`, on the chart's data volume when `webmail.persistence` is on.
+- **Security fixes:** a plugin's requests and saved credentials stay with the signed-in login, a server kept for extra accounts can no longer sign the browser in, links to message parts in conversation view go through the attachment check, and the login page no longer tells visitors the version.
+
 ## Chart 0.8.0: Stalwart 1.2.4, Bulwark 1.22.2, WebUI 2.2.0
 
 Stalwart 1.2 needs three steps after the upgrade:
