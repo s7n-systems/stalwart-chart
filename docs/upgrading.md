@@ -1,5 +1,32 @@
 # Upgrading
 
+## Chart 0.10.0: Stalwart 1.3.2, Bulwark 1.26.1
+
+Stalwart 1.3.2 ([release notes](https://github.com/stalwartlabs/stalwart/releases/tag/v1.3.2)) needs no chart changes. One step after the upgrade:
+
+1. **Spam filter rules:** update the rules once, so links rewritten by services such as Microsoft Defender Safe Links are checked for phishing by their original destination: `stalwart-cli create Task/SpamFilterMaintenance --field maintenanceType=updateRules`.
+
+Other changes in Stalwart 1.3.2:
+
+- **New:** attendees can propose a new meeting time (iTIP `COUNTER`, also from Outlook, EWS and ActiveSync); files on calendar items and tasks over EWS, MAPI and ActiveSync; EWS scheduled send for Outlook for Mac; a JSON API on the ActiveSync endpoint to list, wipe and remove devices.
+- **Changed defaults:** the maximum request size is 64 MiB (was 50 MiB); `Email.maxHeaderSize` is capped at 1 MiB; a message to an unknown local recipient is delivered to the others, and the sender gets a non-delivery report.
+- **OAuth:** dynamically registered clients that ask for full access must sign in through the browser instead of the device authorization grant.
+- **Security fixes:** app passwords and API keys created for another account are checked against that account's permissions; Sieve variable modifiers and `notify` are limited; JMAP `/set`, `Blob/upload` and contact and calendar conversion no longer take quadratic time.
+
+stalwart-cli 2.0.2 ([release notes](https://github.com/stalwartlabs/cli/releases/tag/v2.0.2)) signs in through the browser instead of a device code when you use OAuth with its own client. The provisioning Job uses Basic auth and is not affected.
+
+Bulwark 1.24.0 to 1.26.1 ([1.24.0](https://github.com/bulwarkmail/webmail/releases/tag/1.24.0), [1.25.0](https://github.com/bulwarkmail/webmail/releases/tag/1.25.0), [1.25.1](https://github.com/bulwarkmail/webmail/releases/tag/1.25.1), [1.25.2](https://github.com/bulwarkmail/webmail/releases/tag/1.25.2), [1.26.0](https://github.com/bulwarkmail/webmail/releases/tag/1.26.0), [1.26.1](https://github.com/bulwarkmail/webmail/releases/tag/1.26.1)):
+
+- **Translation (1.24.0):** message text no longer goes to the public MyMemory service. Without your own LibreTranslate, translation is off. To keep it, set `LIBRETRANSLATE_URL` in `webmail.extraEnv`.
+- **Plugins (1.24.0):** the new versions of the official plugins need Bulwark 1.24 or newer. Update Bulwark first, then the plugins.
+- **On/off settings (1.26.1):** `1`, `yes`, `on` and `TRUE` now count as on, and `0` as off. The chart writes `true` and `false`, so nothing changes for settings it sets. Check settings you set in `webmail.extraEnv`; `COOKIE_SECURE` still needs exactly `true` and `SHARED_STORE_EXPORT` exactly `1`.
+- **Custom servers (1.26.1):** with `ALLOW_CUSTOM_JMAP_ENDPOINT`, people signed in only at a server you didn't configure no longer get your plugins, themes, company calendars or organisation settings. Add the server to `JMAP_SERVERS` to give them back.
+- **Sign-in limit (1.26.1):** an IPv6 /64 counts as one client. If an office gets held, add its prefix to `LOGIN_RATE_LIMIT_ALLOWLIST`.
+- **Extension directory (1.26.0):** your own directory on a private address needs `EXTENSION_DIRECTORY_URL`, or `EXTENSION_DIRECTORY_ALLOW_PRIVATE=true` when it is saved in the admin console or redirects to another private address.
+- **Policy (1.26.0):** rules and company calendars for a domain or group apply only to logins at a mail server you configured.
+- **New:** tabs as a third interface layout (1.26.0), unified folders across accounts, reply with attachments and Apple Mail flag colours (1.25.0), plugins drawn by Bulwark itself and Team week and month views (1.24.0). The installer and automatic updater of 1.25.0 are for Debian and Ubuntu hosts only; on Kubernetes the chart's image pin still decides the version.
+- **Security fixes:** a crafted mail subject could become live Sieve code after **Create rule** (GHSA-r8v3-4qf2-r9vw); anyone could stop the webmail server without an account through a sender's logo certificate (GHSA-8wj9-vc47-pc82); with several accounts in one browser, another account's mailbox could open under the selected one's name; a crafted mail could freeze the tab in dark mode.
+
 ## Chart 0.9.1: WebUI Job checks
 
 No action needed. Two fixes for `webui.pinned: true`:

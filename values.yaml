@@ -38,11 +38,11 @@ image:
   repository: "stalwartlabs/stalwart"
   # -- Image tag, kept in sync with the digest by Renovate.
   # @default -- pinned, see values.yaml
-  tag: "v1.3.1"
+  tag: "v1.3.2"
   # -- Multi-arch index digest of the tag. Takes precedence over the tag;
   # clear it to float on the tag instead.
   # @default -- pinned, see values.yaml
-  digest: "sha256:da0483a0799aee8ceba5233e85c89ca7aff26ad07c4b14aeab4c56a2e37d402a"
+  digest: "sha256:387e8b7a1ff8b51356c67b7f9df2e4832d6f9015ed17237324a5d0207619028a"
   # -- A digest never changes, so a cached image is always the right one.
   pullPolicy: "IfNotPresent"
   pullSecrets: []
@@ -250,11 +250,11 @@ provisioning:
     repository: "stalwartlabs/cli"
     # -- Image tag, kept in sync with the digest by Renovate.
     # @default -- pinned, see values.yaml
-    tag: "2.0.1"
+    tag: "2.0.2"
     # -- Multi-arch index digest of the tag. Takes precedence over the tag;
     # clear it to float on the tag instead.
     # @default -- pinned, see values.yaml
-    digest: "sha256:4380a49b2bcd46094b8e2aa022d9ed94dc36b9dee004d74e9fb94d0668d7360b"
+    digest: "sha256:93ff3e9728aceea26862931ff073457a2252594633ae7a57d5583baab20e2a98"
     pullPolicy: "IfNotPresent"
     pullSecrets: []
   username: "admin"
@@ -286,7 +286,7 @@ provisioning:
       # -- Multi-arch index digest of the tag. Takes precedence over the tag;
       # clear it to float on the tag instead.
       # @default -- pinned, see values.yaml
-      digest: "sha256:93eab76ffab2e66f6de1d23462282416ab6f0d99938f18d5f2d2ba4fc3845b23"
+      digest: "sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b"
       pullPolicy: "IfNotPresent"
       pullSecrets: []
     # -- How long to wait for the restarted pods to become ready.
@@ -820,11 +820,11 @@ webmail:
     repository: "bulwarkmail/webmail"
     # -- Image tag, kept in sync with the digest by Renovate.
     # @default -- pinned, see values.yaml
-    tag: "1.23.0"
+    tag: "1.26.1"
     # -- Multi-arch index digest of the tag. Takes precedence over the tag;
     # clear it to float on the tag instead.
     # @default -- pinned, see values.yaml
-    digest: "sha256:de40dcc6949aa2014ed7e8f5c12debca827ef2c317d62c9215d91dead3798d0e"
+    digest: "sha256:67c73c1c5b876cc5020fddf79fd6ac879dd1780cb0fb231caba38c0ab49610fd"
     pullPolicy: "IfNotPresent"
     pullSecrets: []
 
