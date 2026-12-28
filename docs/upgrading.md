@@ -1,5 +1,14 @@
 # Upgrading
 
+## Chart 0.10.1: Bulwark 1.26.2
+
+Bulwark 1.26.2 ([release notes](https://github.com/bulwarkmail/webmail/releases/tag/1.26.2)) is a security release: settings, connected plugin accounts, the backup of the account list, booking pages and polls are now kept under the name the mail server reports for a sign-in. It also repairs two faults of 1.26.1: filter rules written in an older form ran twice, and plain mail lost its light text in dark mode behind some proxies.
+
+Admins have nothing to do. Tell users:
+
+- **Filters:** if they saved their filters with 1.26.1, open the Filters page and save once more.
+- **Sign-in through an identity provider** (`webmail.oauth`) where the user name at the mail server is not the email address: connect plugin accounts again, save the account list again, and make booking pages and polls again and send the new links. Old booking links keep working for guests for up to 30 days, but nobody sees what comes in there. Password sign-ins are not affected.
+
 ## Chart 0.10.0: Stalwart 1.3.2, Bulwark 1.26.1
 
 Stalwart 1.3.2 ([release notes](https://github.com/stalwartlabs/stalwart/releases/tag/v1.3.2)) needs no chart changes. One step after the upgrade:
