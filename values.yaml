@@ -820,11 +820,11 @@ webmail:
     repository: "bulwarkmail/webmail"
     # -- Image tag, kept in sync with the digest by Renovate.
     # @default -- pinned, see values.yaml
-    tag: "1.26.1"
+    tag: "1.26.2"
     # -- Multi-arch index digest of the tag. Takes precedence over the tag;
     # clear it to float on the tag instead.
     # @default -- pinned, see values.yaml
-    digest: "sha256:67c73c1c5b876cc5020fddf79fd6ac879dd1780cb0fb231caba38c0ab49610fd"
+    digest: "sha256:de0f392e522dcf52383f95a8743a031580e2225a8c7454764a5ed26026a1ba4c"
     pullPolicy: "IfNotPresent"
     pullSecrets: []
 
