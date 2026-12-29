@@ -3,10 +3,10 @@ apiVersion: "v2"
 name: "stalwart"
 description: "Helm chart for the Stalwart mail and collaboration server, with optional Bulwark webmail"
 type: "application"
-version: "0.10.1"
+version: "0.11.0"
 # Kept in step with image.tag in values.yaml.
 # renovate: image=docker.io/stalwartlabs/stalwart
-appVersion: "v1.3.2"
+appVersion: "v1.4.0"
 kubeVersion: ">=1.27.0-0"
 home: "https://github.com/s7n-systems/stalwart-chart"
 icon: "https://raw.githubusercontent.com/stalwartlabs/stalwart/main/img/logo-red.svg"
@@ -49,7 +49,7 @@ annotations:
       url: "https://github.com/s7n-systems/stalwart-chart/blob/main/docs/upgrading.md"
   artifacthub.io/images: |
     - name: "stalwart"
-      image: "docker.io/stalwartlabs/stalwart:v1.3.2@sha256:387e8b7a1ff8b51356c67b7f9df2e4832d6f9015ed17237324a5d0207619028a"
+      image: "docker.io/stalwartlabs/stalwart:v1.4.0@sha256:268bd7156574885e3ef61bda9875a3cf264210461a006930543af978854c1353"
     - name: "stalwart-cli"
       image: "ghcr.io/stalwartlabs/cli:2.0.2@sha256:93ff3e9728aceea26862931ff073457a2252594633ae7a57d5583baab20e2a98"
     - name: "python"
@@ -57,8 +57,14 @@ annotations:
     - name: "stalwart-webui"
       image: "ghcr.io/s7n-systems/stalwart-webui:2.3.1@sha256:634590558328270127a0c8745b79c1c37818aacce3968f31816a79edd47c0055"
     - name: "bulwark"
-      image: "ghcr.io/bulwarkmail/webmail:1.26.2@sha256:de0f392e522dcf52383f95a8743a031580e2225a8c7454764a5ed26026a1ba4c"
+      image: "ghcr.io/bulwarkmail/webmail:1.26.3@sha256:2c6407a40c4a0413a7d1007978382c4076c4dba6f43d32a9a3f8b37b5eaeaf59"
   artifacthub.io/changes: |
     - kind: "security"
-      description: "Bulwark 1.26.2: per-user data is kept under the name the mail server reports for a sign-in; fixes filter rules running twice after 1.26.1. Users signing in through an identity provider may need to reconnect plugin accounts (see docs/upgrading.md)"
+      description: "Stalwart v1.4.0: outbound delivery verifies the TLS handshake of servers checked with DANE, and stricter WebDAV locks, SMTP parsing and calendar rights"
+    - kind: "security"
+      description: "Bulwark 1.26.3: search results and File in folder in shared mailboxes act on the right message"
+    - kind: "changed"
+      description: "Stalwart v1.4.0: calendar links, OpenPGP Web Key Directory, JMAP calendars draft 36 and file storage draft 23. Default roles need new permissions (see docs/upgrading.md)"
+    - kind: "changed"
+      description: "Bulwark 1.26.3, required with Stalwart 1.4: guests keep their roles in meetings, and Files works with the new file storage draft"
 ...
