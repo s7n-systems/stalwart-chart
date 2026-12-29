@@ -1,5 +1,32 @@
 # Upgrading
 
+## Chart 0.11.0: Stalwart 1.4.0, Bulwark 1.26.3
+
+Back up the data store first: Stalwart's release notes do not cover going back from 1.4 to 1.3.
+
+**Bulwark 1.26.3 or newer is required with Stalwart 1.4.** Stalwart 1.4 follows JMAP for Calendars draft 36, where a participant has one `role` and `isOwner` instead of `roles`, and JMAP for File Storage draft 23. Older Bulwark versions save meetings on Stalwart 1.4 without their guests' roles, so optional guests become required for every other client ([bulwarkmail/webmail#2547](https://github.com/bulwarkmail/webmail/issues/2547)). Bulwark 1.26.3 works with Stalwart 1.0.3 to 1.4. The chart updates both in one upgrade; while the pods restart, an old Bulwark pod may still save a meeting to Stalwart 1.4. To rule that out, first upgrade Bulwark alone on chart 0.10.1 by setting `webmail.image.tag: "1.26.3"` and `webmail.image.digest: "sha256:2c6407a40c4a0413a7d1007978382c4076c4dba6f43d32a9a3f8b37b5eaeaf59"`, then upgrade to 0.11.0.
+
+One step after the upgrade:
+
+1. **Default role permissions:** default roles created before 1.4.0 lack the permissions for calendar links: `calendarLinkPublish` for users and groups, and `sysCalendarLinkGet`, `sysCalendarLinkQuery`, `sysCalendarLinkCreate`, `sysCalendarLinkUpdate` and `sysCalendarLinkDestroy` for users, groups and administrators. Upgrade with `extraEnv: {STALWART_UPDATE_ROLE_PERMISSIONS: "true"}`, wait until every pod has restarted, then upgrade again without the variable, as for 0.8.0 below. Accounts in roles of your own need the permissions added by hand.
+
+Stalwart 1.4.0 ([release notes](https://github.com/stalwartlabs/stalwart/releases/tag/v1.4.0)):
+
+- **New:** calendar links publish a calendar as a read-only internet calendar (ICS) at a secret address; administrators can turn them off or limit them in the `Calendar` settings. OpenPGP Web Key Directory, off by default (`webKeyDirectory` on the domain, served at the `openpgpkey` subdomain). `tlsDisableGroups` on listeners. With Exchange on, autoconfig lists EWS, so Thunderbird can offer an Exchange account.
+- **JMAP for clients:** calendars follow JMAP for Calendars draft 36 and JSCalendar 25 (see Bulwark above), file storage follows draft 23, and `CalendarEvent/set` refuses invalid values such as a non-IANA `timeZone`. CalDAV and iCalendar import are unaffected.
+- **Monitoring:** a request without credentials is now the event `auth.credentials-required` (`stalwart_auth_credentials_required_total`) instead of `auth.failed`. Many clients send their first request this way, so `auth.failed` counts drop: adjust alert thresholds built on them.
+- **SMTP:** inbound sessions are stricter (command lines over 12,288 bytes, repeated or conflicting `MAIL FROM` and `RCPT TO` parameters, `REQUIRETLS` without TLS are refused). On listeners bound to all addresses, `local_ip` in expressions is now the address the client connected to: rules that compare it with `::` or `0.0.0.0` no longer match. MTA hooks and milters that return `disconnect` now close the session at every stage. The chart sets none of these; check your own settings and `provisioning.extraPlan`.
+- **Other changes:** TLS reports name `postmaster@` the report domain by default; spam filter `trustReplies` applies only to replies that pass DMARC or come from an authenticated user; a node without a shared in-memory store logs `cluster.in-memory-store-not-shared` when other nodes share its database. FoundationDB builds lose the `libfdb_c` backend, which the chart's image does not use.
+- **Security fixes:** outbound delivery verifies the TLS handshake signature of servers checked with DANE (before, a server on the network path could present the real server's certificate without its private key); stricter WebDAV locks and header parsing; hidden guest lists and the rights to answer and invite are enforced everywhere; iCalendar and vCard names can no longer add lines.
+
+Bulwark 1.26.3 ([release notes](https://github.com/bulwarkmail/webmail/releases/tag/1.26.3)):
+
+- **Stalwart 1.4 support:** guests keep their roles (optional, chair, informed only) when meetings are edited, imported or exported; invitations show the guest count again; meetings with guests can be created in calendars shared with you. Files with names a Mac wrote with umlauts can be uploaded, renamed and copied, and **Empty trash** no longer stops at a folder another program marked.
+- **Security fix:** with a shared mailbox, opening, moving, deleting or answering a search result limited to a folder of another account could act on the wrong message; **File in folder** on a reply could file another message.
+- **Tell users:**
+  - If they use a shared mailbox and limited a search to one of its folders with **Search in** since Bulwark 1.9.0: **Move** on a result could have put one of their own messages into the shared mailbox, and **Delete** one into their Trash, or the other way round. Look through those folders before emptying Trash.
+  - If they used **File in folder** on a reply since 1.22.0 and opened another account's folder before the reply went out, another message may have been filed. Look through the folders they filed replies to.
+  - If the server already ran Stalwart 1.4 with an older Bulwark: optional guests, chairs and informed-only guests of meetings from other programs that were edited or imported in Bulwark may be required now; set them again. For meetings made in Bulwark, other programs see optional guests as required: set them to required and save, then to optional and save.
 ## Chart 0.10.1: Bulwark 1.26.2
 
 Bulwark 1.26.2 ([release notes](https://github.com/bulwarkmail/webmail/releases/tag/1.26.2)) is a security release: settings, connected plugin accounts, the backup of the account list, booking pages and polls are now kept under the name the mail server reports for a sign-in. It also repairs two faults of 1.26.1: filter rules written in an older form ran twice, and plain mail lost its light text in dark mode behind some proxies.
